@@ -813,6 +813,128 @@ class ClaudeShellTests(unittest.TestCase):
         self.assertEqual(self.writes, [])
 
 
+class ClaudeAutoCompactTests(unittest.TestCase):
+    def setUp(self):
+        self.files = {
+            app.CLAUDE_SETTINGS: json.dumps({
+                "env": {"ANTHROPIC_AUTH_TOKEN": "test-secret-token"},
+                "enabledPlugins": {"keep-plugin": True},
+            }),
+        }
+        self.writes = []
+        self.output = io.StringIO()
+        self.addCleanup(patch.stopall)
+        patch.object(app, "WINDOWS", False).start()
+        patch.dict(app.os.environ, {}, clear=False).start()
+        app.os.environ.pop("CLAUDE_CODE_AUTO_COMPACT_WINDOW", None)
+        patch.object(Path, "is_file", lambda path: path in self.files).start()
+        patch.object(Path, "read_text", lambda path: self.read(path)).start()
+        patch.object(Path, "write_text", lambda path, text: self.write(path, text)).start()
+        self.chmod = patch.object(Path, "chmod").start()
+
+    def read(self, path):
+        if path not in self.files:
+            raise FileNotFoundError(path)
+        return self.files[path]
+
+    def write(self, path, text):
+        self.files[path] = text
+        self.writes.append(path)
+
+    def apply(self, dry_run=False):
+        state = app.State(dry_run)
+        with redirect_stdout(self.output):
+            app.setting_claude_autocompact(state)
+        return state
+
+    def settings(self):
+        return json.loads(self.files[app.CLAUDE_SETTINGS])
+
+    def test_sets_int_window_and_keeps_other_keys_privately(self):
+        self.assertEqual(self.apply().failures, 0)
+        settings = self.settings()
+        self.assertEqual(settings["autoCompactWindow"], 400000)
+        self.assertIs(type(settings["autoCompactWindow"]), int)
+        self.assertEqual(settings["enabledPlugins"], {"keep-plugin": True})
+        self.assertEqual(settings["env"]["ANTHROPIC_AUTH_TOKEN"], "test-secret-token")
+        self.chmod.assert_called_with(0o600)
+        self.assertNotIn("test-secret-token", self.output.getvalue())
+
+    def test_already_set_is_a_no_op(self):
+        self.files[app.CLAUDE_SETTINGS] = json.dumps({"autoCompactWindow": 400000})
+        self.assertEqual(self.apply().failures, 0)
+        self.assertEqual(self.writes, [])
+
+    def test_other_values_are_replaced(self):
+        for value in ("auto", "400000", 200000):
+            with self.subTest(value=value):
+                self.files[app.CLAUDE_SETTINGS] = json.dumps({"autoCompactWindow": value})
+                self.assertEqual(self.apply().failures, 0)
+                self.assertEqual(self.settings()["autoCompactWindow"], 400000)
+
+    def test_missing_settings_file_is_created_privately(self):
+        self.files.pop(app.CLAUDE_SETTINGS)
+        stream = io.StringIO()
+        with (
+            patch.object(Path, "open") as opened,
+            patch.object(Path, "mkdir"),
+            patch.object(app.os, "chmod") as os_chmod,
+        ):
+            opened.return_value.__enter__.return_value = stream
+            self.assertEqual(self.apply().failures, 0)
+        self.assertEqual(json.loads(stream.getvalue()), {"autoCompactWindow": 400000})
+        os_chmod.assert_called_once_with(app.CLAUDE_SETTINGS, 0o600)
+
+    def test_dry_run_does_not_write(self):
+        before = self.files[app.CLAUDE_SETTINGS]
+        self.assertEqual(self.apply(dry_run=True).failures, 0)
+        self.assertEqual(self.writes, [])
+        self.assertEqual(self.files[app.CLAUDE_SETTINGS], before)
+        self.files.pop(app.CLAUDE_SETTINGS)
+        with patch.object(Path, "open") as opened, patch.object(Path, "mkdir") as mkdir:
+            self.assertEqual(self.apply(dry_run=True).failures, 0)
+        opened.assert_not_called()
+        mkdir.assert_not_called()
+        self.assertEqual(self.writes, [])
+
+    def test_overrides_are_reported_without_values_and_kept(self):
+        self.files[app.CLAUDE_SETTINGS] = json.dumps({
+            "autoCompactWindow": 400000,
+            "modelSettings": {
+                "opus": {"autoCompactWindow": {"token": "test-secret-object"}},
+                "haiku": {"autoCompactWindow": "test-secret-string"},
+                "sonnet": {"other": 1},
+            },
+            "env": {"CLAUDE_CODE_AUTO_COMPACT_WINDOW": "test-secret-settings-env"},
+        })
+        app.os.environ["CLAUDE_CODE_AUTO_COMPACT_WINDOW"] = "test-secret-process-env"
+        state = self.apply()
+        self.assertEqual((state.failures, state.warnings), (0, 4))
+        self.assertEqual(self.writes, [])
+        output = self.output.getvalue()
+        self.assertIn("modelSettings.opus.autoCompactWindow", output)
+        self.assertIn("modelSettings.haiku.autoCompactWindow", output)
+        self.assertIn("CLAUDE_CODE_AUTO_COMPACT_WINDOW in the environment", output)
+        self.assertIn("env.CLAUDE_CODE_AUTO_COMPACT_WINDOW in the settings", output)
+        self.assertNotIn("sonnet", output)
+        self.assertNotIn("test-secret", output)
+
+    def test_equal_float_is_rewritten_as_int(self):
+        self.files[app.CLAUDE_SETTINGS] = '{"autoCompactWindow": 400000.0}'
+        self.assertEqual(self.apply().failures, 0)
+        self.assertEqual(self.writes, [app.CLAUDE_SETTINGS])
+        self.assertIs(type(self.settings()["autoCompactWindow"]), int)
+
+    def test_malformed_settings_are_preserved(self):
+        self.files[app.CLAUDE_SETTINGS] = '{"autoCompactWindow": invalid}'
+        self.assertEqual(self.apply().failures, 1)
+        self.assertEqual(self.writes, [])
+
+    def test_step_runs_after_agents_md(self):
+        index = app.SETTINGS.index(app.setting_claude_agents_md)
+        self.assertIs(app.SETTINGS[index + 1], app.setting_claude_autocompact)
+
+
 class FffMcpRemovalTests(unittest.TestCase):
     codex = (
         '# keep comment\nmodel = "keep-model"\n\n'

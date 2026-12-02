@@ -120,6 +120,19 @@ next context build (new conversation, `/clear`, or compaction). Verify with
 `claude -p --tools "" --strict-mcp-config` in a repository holding only an
 `AGENTS.md`.
 
+The auto-compact step pins the point where Claude Code compacts a conversation.
+It sets the top-level `autoCompactWindow` in `~/.claude/settings.json` to
+`400000` tokens (an integer; the constant is `CLAUDE_AUTO_COMPACT_WINDOW`). The
+file is created if missing, and other keys are kept. Its diff is hidden and
+writes use permissions `600` on Unix, because the file holds the gateway key.
+Two settings beat this value. A per-model
+`modelSettings.<model>.autoCompactWindow`, which `/autocompact` writes in the same
+file, applies to that model. The environment variable
+`CLAUDE_CODE_AUTO_COMPACT_WINDOW` beats both. The step warns about each override
+that it finds in the settings file or the script's environment, but it does not
+remove it. A warning names only where the override is, never its value. A stored
+`400000.0` is rewritten as the integer `400000`. Restart Claude Code to apply it.
+
 The shell step makes the Claude Code Bash tool run bash. Without
 `CLAUDE_CODE_SHELL`, Claude Code uses `$SHELL` when it is bash or zsh, and
 otherwise the first zsh, then bash, that it finds. Fish is not supported, so a

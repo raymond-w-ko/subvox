@@ -59,6 +59,7 @@ CLAUDE_PLUGINS = [
     # ("fable-advisor@fable-advisor", "fable-advisor", "raymond-w-ko/fable-advisor"),
 ]
 CLAUDE_UNINSTALL_PLUGINS = ["fable-advisor@fable-advisor"]
+CLAUDE_AUTO_COMPACT_WINDOW = 400000
 WINDOWS = os.name == "nt"
 FFF_REPO = "dmtrKovalenko/fff"
 FFF_MCP_NAME = "fff-mcp.exe" if WINDOWS else "fff-mcp"
@@ -234,7 +235,8 @@ def ensure_entry(
         return False
 
     current = unwrap(get_path(doc, keys))
-    if current == desired:
+    # the type check stops 400000.0 == 400000 and True == 1 from counting as correct
+    if type(current) is type(desired) and current == desired:
         ok(f"{label}: {dotted} already correct in {path}")
         return True
 
@@ -1180,6 +1182,42 @@ def setting_claude_agents_md(state: State) -> None:
     )
 
 
+def setting_claude_autocompact(state: State) -> None:
+    """Pin the Claude Code auto-compact window to CLAUDE_AUTO_COMPACT_WINDOW tokens.
+
+    The top-level autoCompactWindow in ~/.claude/settings.json is the global value.
+    A per-model modelSettings.<model>.autoCompactWindow (written by /autocompact)
+    beats it, and the env var CLAUDE_CODE_AUTO_COMPACT_WINDOW beats both. Those
+    overrides are reported, not removed.
+    """
+    header("claude: auto-compact window")
+    if not ensure_entry(
+        state,
+        CLAUDE_SETTINGS,
+        ["autoCompactWindow"],
+        CLAUDE_AUTO_COMPACT_WINDOW,
+        "claude",
+        create=True,
+    ):
+        return
+    try:
+        doc = json.loads(CLAUDE_SETTINGS.read_text())
+    except (OSError, ValueError):
+        # a missing file was only reported by a dry run; nothing overrides it yet
+        doc = {}
+    # report only where an override is, never its value: the file holds credentials
+    models = get_path(doc, ["modelSettings"])
+    if isinstance(models, dict):
+        for model, options in models.items():
+            if isinstance(options, dict) and "autoCompactWindow" in options:
+                where = f"modelSettings.{model}" if isinstance(model, str) else "a modelSettings entry"
+                state.warn(f"claude: {where}.autoCompactWindow overrides it for that model")
+    if "CLAUDE_CODE_AUTO_COMPACT_WINDOW" in os.environ:
+        state.warn("claude: CLAUDE_CODE_AUTO_COMPACT_WINDOW in the environment overrides it")
+    if get_path(doc, ["env", "CLAUDE_CODE_AUTO_COMPACT_WINDOW"]) is not None:
+        state.warn("claude: env.CLAUDE_CODE_AUTO_COMPACT_WINDOW in the settings overrides it")
+
+
 def is_working_bash(path: str) -> bool:
     """True when `path` runs as bash; zsh, sh, and fish do not set BASH_VERSION."""
     try:
@@ -1323,6 +1361,7 @@ SETTINGS: list[Callable[[State], None]] = [
     setting_gateway,
     setting_claude_plugins,
     setting_claude_agents_md,
+    setting_claude_autocompact,
     setting_claude_shell,
     setting_skill_symlinks,
 ]
