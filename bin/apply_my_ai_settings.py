@@ -195,8 +195,9 @@ def unwrap(value: Any) -> Any:
 
 def is_sensitive(path: Path) -> bool:
     """Files whose diffs are hidden and which are written with mode 600."""
-    # Even unrelated edits can include credentials in unified diff context.
-    return path in (CODEX_CONFIG, CLAUDE_SETTINGS, PI_MODELS, GROK_CONFIG)
+    # Even unrelated edits can include credentials in unified diff context;
+    # ~/.claude.json holds the env values of MCP servers.
+    return path in (CODEX_CONFIG, CLAUDE_CONFIG, CLAUDE_SETTINGS, PI_MODELS, GROK_CONFIG)
 
 
 def ensure_entry(
@@ -270,13 +271,64 @@ def ensure_entry(
     return True
 
 
+def table_trivia(table: Any) -> str:
+    """Comments and blank lines at the end of a TOML table, as text.
+
+    tomlkit attaches a comment that sits before a table header to the end of
+    the table above it, so this text belongs to whatever follows the table.
+    Blank lines before the first comment are left out, because the item in
+    front of a removed table already ends with its own separator.
+    """
+    body = table.value.body
+    end = len(body)
+    while end and isinstance(body[end - 1][1], (tomlkit.items.Comment, tomlkit.items.Whitespace, tomlkit.items.Null)):
+        end -= 1
+    if end == len(body) and end and isinstance(body[-1][1], tomlkit.items.Table):
+        # a sub-table such as [mcp_servers.fff.env] holds the trailing text
+        return table_trivia(body[-1][1])
+    lines = "".join(item.as_string() for _, item in body[end:]).splitlines(keepends=True)
+    while lines and not lines[0].strip():
+        lines.pop(0)
+    return "".join(lines)
+
+
+def remove_toml_key(owner: Any, key: str) -> None:
+    """Delete `key` from a tomlkit document or table.
+
+    A removed table takes its trailing comments with it in tomlkit, so they
+    are put back in its place.
+    """
+    if isinstance(owner, tomlkit.container.OutOfOrderTableProxy):
+        # a table split around other tables, such as [mcp_servers.a] ...
+        # [other] ... [mcp_servers.b]: remove the key from the parts that hold it
+        parts = [part for part in getattr(owner, "_tables", []) if key in part]
+        for part in parts:
+            remove_toml_key(part, key)
+        if parts:
+            return
+    container = owner if isinstance(owner, tomlkit.container.Container) else getattr(owner, "value", None)
+    slots = []
+    if isinstance(container, tomlkit.container.Container):
+        slots = [
+            (i, table_trivia(item))
+            for i, (k, item) in enumerate(container.body)
+            if k is not None and k.key == key and isinstance(item, tomlkit.items.Table)
+        ]
+    del owner[key]
+    for i, trivia in slots:
+        # tomlkit leaves a Null placeholder in the slot of a removed key
+        if trivia and isinstance(container.body[i][1], tomlkit.items.Null):
+            container.body[i] = (None, tomlkit.items.Whitespace(trivia))
+
+
 def ensure_absent(state: State, path: Path, keys: list[str], label: str) -> bool:
     """Make sure `keys` is not in the TOML or JSON file at `path`.
 
     Only the entry at `keys` is removed; the rest of the file is left
     untouched. In TOML, parent tables that become empty are removed too.
-    A missing file has nothing to remove. Returns True when the entry was
-    present, so it was removed (or would be, in a dry run).
+    Comments in front of the next table and line endings are kept. A missing
+    file has nothing to remove. Returns True when the entry was present, so
+    it was removed (or would be, in a dry run).
     """
     dotted = ".".join(keys)
     sensitive = is_sensitive(path)
@@ -286,7 +338,8 @@ def ensure_absent(state: State, path: Path, keys: list[str], label: str) -> bool
 
     is_toml = path.suffix == ".toml"
     try:
-        text = path.read_text()
+        # newline="" keeps CRLF line endings, which tomlkit preserves
+        text = path.read_text(newline="")
         doc = tomlkit.parse(text) if is_toml else json.loads(text)
     except (OSError, ValueError, tomlkit.exceptions.ParseError):
         state.fail(f"{label}: cannot read or parse {path}")
@@ -306,16 +359,21 @@ def ensure_absent(state: State, path: Path, keys: list[str], label: str) -> bool
         ok(f"{label}: {dotted} already absent from {path}")
         return False
 
-    del parents[-1][keys[-1]]
     if is_toml:
-        # drop tables that only held the removed entry, such as mcp_servers
+        remove_toml_key(parents[-1], keys[-1])
+        # drop tables that only held the removed entry, such as mcp_servers;
+        # look each one up again, since a split table is a fresh view each time
         for depth in range(len(keys) - 1, 0, -1):
-            if parents[depth]:
+            table = get_path(doc, keys[:depth])
+            if not isinstance(table, dict) or table:
                 break
-            del parents[depth - 1][keys[depth - 1]]
+            remove_toml_key(get_path(doc, keys[: depth - 1]), keys[depth - 1])
         new_text = tomlkit.dumps(doc)
     else:
+        del parents[-1][keys[-1]]
         new_text = json.dumps(doc, indent=2) + "\n"
+        if "\r\n" in text:
+            new_text = new_text.replace("\n", "\r\n")
 
     if state.dry_run:
         would(f"{label}: remove {dotted} from {path}")
@@ -323,7 +381,7 @@ def ensure_absent(state: State, path: Path, keys: list[str], label: str) -> bool
         try:
             if sensitive and not WINDOWS:
                 path.chmod(0o600)
-            path.write_text(new_text)
+            path.write_text(new_text, newline="")
         except OSError:
             state.fail(f"{label}: cannot write {path}")
             return False

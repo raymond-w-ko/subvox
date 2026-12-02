@@ -33,7 +33,9 @@ settings. The config file must already exist.
 The fff steps remove the `fff` MCP server: `mcp_servers.fff` from
 `~/.codex/config.toml` (an emptied `mcp_servers` table goes too) and
 `mcpServers.fff` from `~/.claude.json`. Other servers and settings are kept. A
-missing file or entry is already fine. Restart running sessions after a removal.
+missing file or entry is already fine. Comments before the next table and CRLF
+line endings are kept. Both files can hold credentials, so their diffs are hidden
+and writes use permissions `600` on Unix. Restart running sessions after a removal.
 The `fff-mcp` binary is left in place.
 
 The fff-mcp install step is disabled in `SETTINGS`. When enabled, it keeps `~/bin/fff-mcp` (`~/.local/bin/fff-mcp.exe` on Windows)
