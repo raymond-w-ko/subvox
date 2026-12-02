@@ -193,6 +193,12 @@ def unwrap(value: Any) -> Any:
     return value.unwrap() if hasattr(value, "unwrap") else value
 
 
+def is_sensitive(path: Path) -> bool:
+    """Files whose diffs are hidden and which are written with mode 600."""
+    # Even unrelated edits can include credentials in unified diff context.
+    return path in (CODEX_CONFIG, CLAUDE_SETTINGS, PI_MODELS, GROK_CONFIG)
+
+
 def ensure_entry(
     state: State,
     path: Path,
@@ -209,8 +215,7 @@ def ensure_entry(
     so stale keys go away; the rest of the file is left untouched.
     """
     dotted = ".".join(keys)
-    # Even unrelated edits can include credentials in unified diff context.
-    sensitive = sensitive or path in (CODEX_CONFIG, CLAUDE_SETTINGS, PI_MODELS, GROK_CONFIG)
+    sensitive = sensitive or is_sensitive(path)
     exists = path.is_file()
     if not exists and not create:
         state.fail(f"{label}: {path} does not exist")
@@ -261,6 +266,71 @@ def ensure_entry(
         info(f"{label}: values and diff hidden (contains credentials)")
     else:
         info(f"{label}: {dotted} was {current!r}")
+        show_diff(path, text, new_text)
+    return True
+
+
+def ensure_absent(state: State, path: Path, keys: list[str], label: str) -> bool:
+    """Make sure `keys` is not in the TOML or JSON file at `path`.
+
+    Only the entry at `keys` is removed; the rest of the file is left
+    untouched. In TOML, parent tables that become empty are removed too.
+    A missing file has nothing to remove. Returns True when the entry was
+    present, so it was removed (or would be, in a dry run).
+    """
+    dotted = ".".join(keys)
+    sensitive = is_sensitive(path)
+    if not path.is_file():
+        ok(f"{label}: {dotted} already absent, {path} does not exist")
+        return False
+
+    is_toml = path.suffix == ".toml"
+    try:
+        text = path.read_text()
+        doc = tomlkit.parse(text) if is_toml else json.loads(text)
+    except (OSError, ValueError, tomlkit.exceptions.ParseError):
+        state.fail(f"{label}: cannot read or parse {path}")
+        return False
+    if not isinstance(doc, dict):
+        state.fail(f"{label}: expected an object in {path}")
+        return False
+
+    # parents[i] is the container that holds keys[i]
+    parents = [doc]
+    for key in keys[:-1]:
+        node = parents[-1].get(key)
+        if not isinstance(node, dict):
+            break
+        parents.append(node)
+    if len(parents) < len(keys) or keys[-1] not in parents[-1]:
+        ok(f"{label}: {dotted} already absent from {path}")
+        return False
+
+    del parents[-1][keys[-1]]
+    if is_toml:
+        # drop tables that only held the removed entry, such as mcp_servers
+        for depth in range(len(keys) - 1, 0, -1):
+            if parents[depth]:
+                break
+            del parents[depth - 1][keys[depth - 1]]
+        new_text = tomlkit.dumps(doc)
+    else:
+        new_text = json.dumps(doc, indent=2) + "\n"
+
+    if state.dry_run:
+        would(f"{label}: remove {dotted} from {path}")
+    else:
+        try:
+            if sensitive and not WINDOWS:
+                path.chmod(0o600)
+            path.write_text(new_text)
+        except OSError:
+            state.fail(f"{label}: cannot write {path}")
+            return False
+        fixed(f"{label}: removed {dotted} from {path}")
+    if sensitive:
+        info(f"{label}: diff hidden (contains credentials)")
+    else:
         show_diff(path, text, new_text)
     return True
 
@@ -778,6 +848,18 @@ def setting_claude_fff_mcp(state: State) -> None:
     )
 
 
+def setting_codex_fff_mcp_absent(state: State) -> None:
+    header("codex: remove fff MCP server")
+    if ensure_absent(state, CODEX_CONFIG, ["mcp_servers", "fff"], "codex") and not state.dry_run:
+        info("codex: restart running codex sessions to unload fff")
+
+
+def setting_claude_fff_mcp_absent(state: State) -> None:
+    header("claude: remove fff MCP server")
+    if ensure_absent(state, CLAUDE_CONFIG, ["mcpServers", "fff"], "claude") and not state.dry_run:
+        info("claude: restart running claude sessions to unload fff")
+
+
 def setting_codex_model(state: State) -> None:
     header("codex: model")
     for key, value in {
@@ -1173,10 +1255,13 @@ def setting_skill_symlinks(state: State) -> None:
 
 
 SETTINGS: list[Callable[[State], None]] = [
-    setting_fff_mcp_binary,
+    # fff-mcp is uninstalled; the install steps are kept for a later return
+    # setting_fff_mcp_binary,
     setting_codex_model,
-    setting_codex_fff_mcp,
-    setting_claude_fff_mcp,
+    # setting_codex_fff_mcp,
+    # setting_claude_fff_mcp,
+    setting_codex_fff_mcp_absent,
+    setting_claude_fff_mcp_absent,
     setting_gateway,
     setting_claude_plugins,
     setting_claude_agents_md,

@@ -812,6 +812,117 @@ class ClaudeShellTests(unittest.TestCase):
         self.assertEqual(self.writes, [])
 
 
+class FffMcpRemovalTests(unittest.TestCase):
+    codex = (
+        '# keep comment\nmodel = "keep-model"\n\n'
+        '[mcp_servers.fff]\ncommand = "/home/test/bin/fff-mcp"\n'
+        'env = { FFF_MCP_IDLE_TIMEOUT_SECS = "0" }\n\n'
+        '[model_providers.aivac]\n# keep provider comment\n'
+        'experimental_bearer_token = "test-codex-key"\n'
+    )
+    claude = {
+        "numStartups": 7,
+        "mcpServers": {"fff": {"type": "stdio", "command": "/home/test/bin/fff-mcp"}},
+    }
+
+    def setUp(self):
+        self.files = {
+            app.CODEX_CONFIG: self.codex,
+            app.CLAUDE_CONFIG: json.dumps(self.claude),
+        }
+        self.writes = []
+        self.output = io.StringIO()
+        self.addCleanup(patch.stopall)
+        patch.object(app, "WINDOWS", False).start()
+        patch.object(Path, "is_file", lambda path: path in self.files).start()
+        patch.object(Path, "read_text", lambda path: self.files[path]).start()
+        patch.object(Path, "write_text", lambda path, text: self.write(path, text)).start()
+        self.chmod = patch.object(Path, "chmod", autospec=True).start()
+        self.unlink = patch.object(Path, "unlink").start()
+
+    def write(self, path, text):
+        self.files[path] = text
+        self.writes.append(path)
+
+    def apply(self, dry_run=False):
+        state = app.State(dry_run)
+        with redirect_stdout(self.output):
+            app.setting_codex_fff_mcp_absent(state)
+            app.setting_claude_fff_mcp_absent(state)
+        return state
+
+    def test_removes_entries_and_keeps_other_content(self):
+        self.assertEqual(self.apply().failures, 0)
+        text = self.files[app.CODEX_CONFIG]
+        codex = tomlkit.parse(text)
+        self.assertNotIn("mcp_servers", codex)
+        self.assertNotIn("fff", text)
+        self.assertEqual(codex["model"], "keep-model")
+        self.assertEqual(codex["model_providers"]["aivac"]["experimental_bearer_token"], "test-codex-key")
+        self.assertIn("# keep comment", text)
+        self.assertIn("# keep provider comment", text)
+        self.chmod.assert_called_once_with(app.CODEX_CONFIG, 0o600)
+        claude_text = self.files[app.CLAUDE_CONFIG]
+        self.assertEqual(json.loads(claude_text), {"numStartups": 7, "mcpServers": {}})
+        self.assertTrue(claude_text.startswith('{\n  "numStartups"'))
+        self.assertTrue(claude_text.endswith("}\n"))
+        self.assertNotIn("test-codex-key", self.output.getvalue())
+        self.assertIn("restart running codex sessions", self.output.getvalue())
+        self.assertIn("restart running claude sessions", self.output.getvalue())
+        self.unlink.assert_not_called()
+
+    def test_sibling_servers_are_kept(self):
+        self.files[app.CODEX_CONFIG] = self.codex + '\n[mcp_servers.keep]\ncommand = "/keep"\n'
+        claude = {"mcpServers": {"fff": {"command": "/fff"}, "keep": {"command": "/keep"}}}
+        self.files[app.CLAUDE_CONFIG] = json.dumps(claude)
+        self.assertEqual(self.apply().failures, 0)
+        codex = tomlkit.parse(self.files[app.CODEX_CONFIG])
+        self.assertEqual(codex["mcp_servers"].unwrap(), {"keep": {"command": "/keep"}})
+        self.assertEqual(json.loads(self.files[app.CLAUDE_CONFIG]), {"mcpServers": {"keep": {"command": "/keep"}}})
+
+    def test_already_absent_is_not_rewritten(self):
+        self.assertEqual(self.apply().failures, 0)
+        self.writes.clear()
+        self.output = io.StringIO()
+        self.files[app.CLAUDE_CONFIG] = json.dumps({"numStartups": 7})
+        self.assertEqual(self.apply().failures, 0)
+        self.assertEqual(self.writes, [])
+        self.assertIn("already absent", self.output.getvalue())
+        self.assertNotIn("restart", self.output.getvalue())
+
+    def test_missing_files_are_not_failures(self):
+        self.files.clear()
+        self.assertEqual(self.apply().failures, 0)
+        self.assertEqual(self.writes, [])
+        self.assertEqual(self.files, {})
+
+    def test_dry_run_writes_nothing(self):
+        before = self.files.copy()
+        self.assertEqual(self.apply(dry_run=True).failures, 0)
+        self.assertEqual(self.files, before)
+        self.assertEqual(self.writes, [])
+        self.chmod.assert_not_called()
+        self.assertIn("remove mcpServers.fff", self.output.getvalue())
+        self.assertNotIn("restart", self.output.getvalue())
+        self.assertNotIn("test-codex-key", self.output.getvalue())
+
+    def test_malformed_configs_are_preserved(self):
+        for path, text in ((app.CODEX_CONFIG, "[mcp_servers.fff\n"), (app.CLAUDE_CONFIG, '{"mcpServers": x}'),
+                           (app.CLAUDE_CONFIG, "[]")):
+            with self.subTest(path=path, text=text):
+                self.files[path] = text
+                with redirect_stdout(self.output):
+                    self.assertFalse(app.ensure_absent(app.State(False), path, ["mcpServers", "fff"], "test"))
+                self.assertEqual(self.files[path], text)
+        self.assertEqual(self.writes, [])
+
+    def test_settings_remove_fff_instead_of_installing_it(self):
+        self.assertIn(app.setting_codex_fff_mcp_absent, app.SETTINGS)
+        self.assertIn(app.setting_claude_fff_mcp_absent, app.SETTINGS)
+        for setting in (app.setting_fff_mcp_binary, app.setting_codex_fff_mcp, app.setting_claude_fff_mcp):
+            self.assertNotIn(setting, app.SETTINGS)
+
+
 class WorkingBashTests(unittest.TestCase):
     def test_only_bash_counts(self):
         cases = [

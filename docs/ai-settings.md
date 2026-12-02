@@ -30,7 +30,13 @@ The Codex model step writes `model = "gpt-6.1-sol"` and
 `model_reasoning_effort = "high"` to `~/.codex/config.toml`, preserving unrelated
 settings. The config file must already exist.
 
-The fff-mcp step keeps `~/bin/fff-mcp` (`~/.local/bin/fff-mcp.exe` on Windows)
+The fff steps remove the `fff` MCP server: `mcp_servers.fff` from
+`~/.codex/config.toml` (an emptied `mcp_servers` table goes too) and
+`mcpServers.fff` from `~/.claude.json`. Other servers and settings are kept. A
+missing file or entry is already fine. Restart running sessions after a removal.
+The `fff-mcp` binary is left in place.
+
+The fff-mcp install step is disabled in `SETTINGS`. When enabled, it keeps `~/bin/fff-mcp` (`~/.local/bin/fff-mcp.exe` on Windows)
 at the newest stable release of [dmtrKovalenko/fff](https://github.com/dmtrKovalenko/fff).
 It lists releases with `gh release list --json`, so the lookup uses the `gh` login
 instead of the anonymous API rate limit, skips drafts, prereleases, and nightly
