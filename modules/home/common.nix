@@ -10,7 +10,10 @@ let
   developmentPackages = import ../../packages/development.nix { inherit pkgs inputs; };
 in
 {
-  imports = [ ./starship.nix ];
+  imports = [
+    ./starship.nix
+    inputs.rex.homeManagerModules.default
+  ];
 
   home.packages = developmentPackages.forHome;
   home.sessionPath = [ "${config.home.homeDirectory}/.local/bin" ];
@@ -259,6 +262,17 @@ in
     vimAlias = true;
     sideloadInitLua = true;
   };
+
+  # Rex, the terminal multiplexer, from its own flake.
+  programs.rex = {
+    enable = true;
+    # Do not let Home Manager write ~/.ssh/config for the ssh guard.
+    sshGuard = false;
+  };
+
+  # Keep a personal Rex server running as a systemd user service.
+  # The module supports Linux only; on macOS the Rex app runs the server.
+  services.rex.enable = pkgs.stdenv.hostPlatform.isLinux;
 
   programs.bun.enable = true;
   programs.uv.enable = true;

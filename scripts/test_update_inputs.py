@@ -2,8 +2,10 @@
 
 import importlib.util
 import io
+import json
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -160,6 +162,82 @@ class DetectionTests(unittest.TestCase):
             with patch("builtins.open") as open_terminal:
                 self.assertIsNone(updater.query_terminal_background())
         open_terminal.assert_not_called()
+
+
+def tarball_lock(url: str, nar_hash: str) -> dict:
+    # Every other direct input stays on the same github rev.
+    others = {
+        name: {"locked": {"type": "github", "rev": "0123456789abcdef0123"}}
+        for name in updater.ALL_INPUTS
+        if name != "rex"
+    }
+    return {
+        "nodes": {
+            **others,
+            "rex": {
+                "inputs": {"nixpkgs": ["nixpkgs"]},
+                "locked": {
+                    "lastModified": 1796314905,
+                    "narHash": nar_hash,
+                    "type": "tarball",
+                    "url": url,
+                },
+                "original": {
+                    "type": "tarball",
+                    "url": "https://pkgs.superlogical.com/rex/nix/stable.tar.gz",
+                },
+            },
+            "root": {"inputs": {name: name for name in updater.ALL_INPUTS}},
+        },
+        "root": "root",
+        "version": 7,
+    }
+
+
+class LockChangeTests(unittest.TestCase):
+    OLD_URL = "https://pkgs.superlogical.com/rex/nix/stable/1.0.1.tar.gz"
+    NEW_URL = "https://pkgs.superlogical.com/rex/nix/stable/1.0.2.tar.gz"
+    OLD_HASH = "sha256-XsMHbwTwIsvGv53ffvOh1uXjt6u3FiDJWQxrCCQEXO0="
+    NEW_HASH = "sha256-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789abcdefgh="
+
+    def describe(self, old: dict, new: dict) -> list[str]:
+        with tempfile.TemporaryDirectory() as directory:
+            old_path = Path(directory, "old.lock")
+            new_path = Path(directory, "new.lock")
+            old_path.write_text(json.dumps(old), encoding="utf-8")
+            new_path.write_text(json.dumps(new), encoding="utf-8")
+            return updater.describe_lock_changes(old_path, new_path)
+
+    def test_tarball_url_change_is_a_direct_change(self):
+        lines = self.describe(
+            tarball_lock(self.OLD_URL, self.OLD_HASH),
+            tarball_lock(self.NEW_URL, self.NEW_HASH),
+        )
+        direct = lines[1 : lines.index("All changed lock nodes:")]
+        self.assertEqual(
+            direct,
+            [
+                f"  rex: {self.OLD_URL} (sha256-XsMHbwTw)"
+                f" -> {self.NEW_URL} (sha256-AbCdEfGh)"
+            ],
+        )
+        self.assertNotIn("unlocked", "\n".join(lines))
+
+    def test_tarball_same_url_new_hash_is_a_direct_change(self):
+        lines = self.describe(
+            tarball_lock(self.OLD_URL, self.OLD_HASH),
+            tarball_lock(self.OLD_URL, self.NEW_HASH),
+        )
+        self.assertIn(
+            f"  rex: {self.OLD_URL} (sha256-XsMHbwTw)"
+            f" -> {self.OLD_URL} (sha256-AbCdEfGh)",
+            lines,
+        )
+        self.assertNotIn("  no direct revision changes", lines)
+
+    def test_github_rev_display_is_unchanged(self):
+        node = {"locked": {"rev": "0123456789abcdef0123", "narHash": "sha256-x"}}
+        self.assertEqual(updater.locked_summary(node), "0123456789ab")
 
 
 if __name__ == "__main__":

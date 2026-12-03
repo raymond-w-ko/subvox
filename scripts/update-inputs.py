@@ -36,7 +36,7 @@ from textual.containers import Horizontal, Vertical
 from textual.theme import Theme
 from textual.widgets import Button, Checkbox, Footer, Header, Label, RichLog, Static
 
-HIGH_FREQUENCY = ("neru",)
+HIGH_FREQUENCY = ("neru", "rex")
 CORE = ("nixpkgs", "nix-darwin", "home-manager", "nixos-wsl", "rust-overlay")
 ALL_INPUTS = HIGH_FREQUENCY + CORE
 GROUPS = {
@@ -203,7 +203,14 @@ def locked_summary(node: dict[str, Any]) -> str:
     revision = locked.get("rev")
     if revision:
         return str(revision)[:12]
-    return str(locked.get("ref") or locked.get("path") or "unlocked")
+    # Tarball inputs have no rev. The URL carries the version, and a short
+    # narHash shows a new tarball behind the same URL.
+    url = locked.get("url")
+    nar_hash = locked.get("narHash")
+    short_hash = str(nar_hash)[:15] if nar_hash else None
+    if url:
+        return f"{url} ({short_hash})" if short_hash else str(url)
+    return str(locked.get("ref") or locked.get("path") or short_hash or "unlocked")
 
 
 def describe_lock_changes(old_path: Path, new_path: Path) -> list[str]:

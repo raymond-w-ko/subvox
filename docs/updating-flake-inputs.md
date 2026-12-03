@@ -6,7 +6,7 @@ Run the guarded updater from the repository root:
 ./scripts/update
 ```
 
-The default selection is the frequently updated group: `neru`.
+The default selection is the frequently updated group: `neru` and `rex`.
 Core inputs (`nixpkgs`, `nix-darwin`, `home-manager`, `nixos-wsl`, and `rust-overlay`) are selected manually.
 You can preselect a group from the command line:
 
@@ -27,6 +27,6 @@ Both themes use colors from the standard xterm 256-color palette. The launcher a
 
 Every action has a keyboard shortcut shown in the footer: `g` generate, `v` validate, `a` apply, `s` switch, and `c` commit. Press `q` to quit.
 
-`neru` follows the repository's root `nixpkgs`. Updating it therefore cannot silently update a private Nixpkgs revision. Update root `nixpkgs` through the core group when ready to test infrastructure changes.
+`neru` and `rex` follow the repository's root `nixpkgs`. Updating them therefore cannot silently update a private Nixpkgs revision. Update root `nixpkgs` through the core group when ready to test infrastructure changes.
 
 If `flake.lock` already has uncommitted changes, the updater refuses to generate a candidate so existing work cannot be overwritten.
