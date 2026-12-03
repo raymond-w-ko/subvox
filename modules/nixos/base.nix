@@ -38,5 +38,7 @@
     isNormalUser = true;
     description = "Raymond W. Ko";
     extraGroups = [ "wheel" ];
+    # Keep user services, such as the Rex server, running after logout.
+    linger = true;
   };
 }

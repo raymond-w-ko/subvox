@@ -36,7 +36,7 @@ from textual.containers import Horizontal, Vertical
 from textual.theme import Theme
 from textual.widgets import Button, Checkbox, Footer, Header, Label, RichLog, Static
 
-HIGH_FREQUENCY = ("neru",)
+HIGH_FREQUENCY = ("neru", "rex")
 CORE = ("nixpkgs", "nix-darwin", "home-manager", "nixos-wsl", "rust-overlay")
 ALL_INPUTS = HIGH_FREQUENCY + CORE
 GROUPS = {
