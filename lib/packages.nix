@@ -3,7 +3,6 @@ let
   customOverlay = import ../overlays/custom.nix;
 
   allowedUnfree = [
-    "claude-code"
     "google-chrome"
   ];
 
@@ -16,7 +15,6 @@ let
   systemOverlays = [
     (import inputs.rust-overlay)
     inputs.neru.overlays.default
-    inputs.claude-code.overlays.default
     customOverlay
   ];
 in

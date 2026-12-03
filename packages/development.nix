@@ -108,10 +108,6 @@ let
     # perl
     perl
 
-    # ai tools
-    inputs.codex-cli-nix.packages.${pkgs.stdenv.hostPlatform.system}.default
-    claude-code
-
     # lean
     lean4
   ];
