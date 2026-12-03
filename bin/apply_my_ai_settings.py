@@ -60,6 +60,7 @@ CLAUDE_PLUGINS = [
 ]
 CLAUDE_UNINSTALL_PLUGINS = ["fable-advisor@fable-advisor"]
 CLAUDE_AUTO_COMPACT_WINDOW = 400000
+CODEX_AUTO_COMPACT_TOKEN_LIMIT = 400000
 WINDOWS = os.name == "nt"
 FFF_REPO = "dmtrKovalenko/fff"
 FFF_MCP_NAME = "fff-mcp.exe" if WINDOWS else "fff-mcp"
@@ -929,6 +930,49 @@ def setting_codex_model(state: State) -> None:
         ensure_entry(state, CODEX_CONFIG, [key], value, "codex")
 
 
+def setting_codex_autocompact(state: State) -> None:
+    """Pin the Codex auto-compact limit to CODEX_AUTO_COMPACT_TOKEN_LIMIT tokens.
+
+    The top-level model_auto_compact_token_limit in ~/.codex/config.toml is the
+    user value. A selected ~/.codex/<name>.config.toml profile, a trusted
+    project's .codex/config.toml, and `-c` flags beat it. With the default
+    scope, total, codex also caps the limit at 90% of the model context window,
+    so a small model_context_window lowers it. A legacy [profiles.<name>] table cannot set it: codex ignores the
+    key there. Overrides found in these files are reported, not removed.
+    """
+    header("codex: auto-compact limit")
+    if not ensure_entry(
+        state,
+        CODEX_CONFIG,
+        ["model_auto_compact_token_limit"],
+        CODEX_AUTO_COMPACT_TOKEN_LIMIT,
+        "codex",
+    ):
+        return
+    profiles = sorted(path for path in CODEX_CONFIG.parent.glob("*.config.toml") if path != CODEX_CONFIG)
+    # report only where an override is, never its value: config.toml holds a bearer token
+    for path in [CODEX_CONFIG, *profiles]:
+        try:
+            doc = tomlkit.parse(path.read_text()).unwrap()
+        except (OSError, ValueError, tomlkit.exceptions.ParseError):
+            state.warn(f"codex: cannot read or parse {path} to look for overrides")
+            continue
+        if path != CODEX_CONFIG and "model_auto_compact_token_limit" in doc:
+            state.warn(f"codex: model_auto_compact_token_limit in {path} overrides it when that profile is selected")
+        total_scope = doc.get("model_auto_compact_token_limit_scope", "total") == "total"
+        if not total_scope:
+            state.warn(f"codex: model_auto_compact_token_limit_scope in {path} changes what counts against it")
+        # only the total scope caps the limit at 90% of the window
+        window = doc.get("model_context_window")
+        if total_scope and window is not None and not (type(window) is int and window * 9 // 10 >= CODEX_AUTO_COMPACT_TOKEN_LIMIT):
+            state.warn(f"codex: model_context_window in {path} caps it at 90% of that window")
+        legacy = doc.get("profiles") if path == CODEX_CONFIG else None
+        if isinstance(legacy, dict):
+            for name, options in legacy.items():
+                if isinstance(options, dict) and "model_auto_compact_token_limit" in options:
+                    state.warn(f"codex: profiles.{name}.model_auto_compact_token_limit in {path} is ignored by codex")
+
+
 def claude_bin() -> str:
     # on Windows `claude` is a .cmd shim, which subprocess only finds via which()
     found = shutil.which("claude")
@@ -1354,6 +1398,7 @@ SETTINGS: list[Callable[[State], None]] = [
     # fff-mcp is uninstalled; the install steps are kept for a later return
     # setting_fff_mcp_binary,
     setting_codex_model,
+    setting_codex_autocompact,
     # setting_codex_fff_mcp,
     # setting_claude_fff_mcp,
     setting_codex_fff_mcp_absent,

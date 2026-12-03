@@ -935,6 +935,156 @@ class ClaudeAutoCompactTests(unittest.TestCase):
         self.assertIs(app.SETTINGS[index + 1], app.setting_claude_autocompact)
 
 
+class CodexAutoCompactTests(unittest.TestCase):
+    config = (
+        '# keep comment\nmodel = "gpt-6.1-sol"\n\n'
+        '[model_providers.aivac]\nexperimental_bearer_token = "test-secret-token"\n'
+    )
+
+    def setUp(self):
+        self.files = {app.CODEX_CONFIG: self.config}
+        self.writes = []
+        self.output = io.StringIO()
+        self.addCleanup(patch.stopall)
+        patch.object(app, "WINDOWS", False).start()
+        patch.object(Path, "is_file", lambda path: path in self.files).start()
+        patch.object(Path, "read_text", lambda path: self.read(path)).start()
+        patch.object(Path, "write_text", lambda path, text: self.write(path, text)).start()
+        patch.object(Path, "glob", lambda path, pattern: self.glob(path, pattern)).start()
+        self.chmod = patch.object(Path, "chmod").start()
+
+    def read(self, path):
+        if path not in self.files:
+            raise FileNotFoundError(path)
+        return self.files[path]
+
+    def write(self, path, text):
+        self.files[path] = text
+        self.writes.append(path)
+
+    def glob(self, folder, pattern):
+        self.assertEqual((folder, pattern), (app.CODEX_CONFIG.parent, "*.config.toml"))
+        return iter([path for path in self.files if path.parent == folder and path.name.endswith(".config.toml")])
+
+    def apply(self, dry_run=False):
+        state = app.State(dry_run)
+        with redirect_stdout(self.output):
+            app.setting_codex_autocompact(state)
+        return state
+
+    def doc(self):
+        return tomlkit.parse(self.files[app.CODEX_CONFIG])
+
+    def test_sets_int_limit_and_keeps_other_keys_privately(self):
+        state = self.apply()
+        self.assertEqual((state.failures, state.warnings), (0, 0))
+        text = self.files[app.CODEX_CONFIG]
+        self.assertTrue(text.startswith('# keep comment\nmodel = "gpt-6.1-sol"\n'))
+        doc = self.doc()
+        self.assertEqual(doc["model_auto_compact_token_limit"], 400000)
+        self.assertIs(type(doc.unwrap()["model_auto_compact_token_limit"]), int)
+        self.assertEqual(doc["model_providers"]["aivac"]["experimental_bearer_token"], "test-secret-token")
+        # a top-level key, not one inside the provider table
+        self.assertNotIn("model_auto_compact_token_limit", doc["model_providers"]["aivac"])
+        self.chmod.assert_called_with(0o600)
+        self.assertNotIn("test-secret-token", self.output.getvalue())
+
+    def test_already_set_is_a_no_op(self):
+        self.files[app.CODEX_CONFIG] = "model_auto_compact_token_limit = 400000\n"
+        self.assertEqual(self.apply().failures, 0)
+        self.assertEqual(self.writes, [])
+
+    def test_other_values_are_replaced(self):
+        for value in ('"400000"', "200000", "400000.0", "true"):
+            with self.subTest(value=value):
+                self.files[app.CODEX_CONFIG] = f"model_auto_compact_token_limit = {value}\n"
+                self.assertEqual(self.apply().failures, 0)
+                self.assertEqual(self.files[app.CODEX_CONFIG], "model_auto_compact_token_limit = 400000\n")
+
+    def test_missing_config_fails_without_creating_it(self):
+        self.files.pop(app.CODEX_CONFIG)
+        with patch.object(Path, "open") as opened, patch.object(Path, "mkdir") as mkdir:
+            self.assertEqual(self.apply().failures, 1)
+        opened.assert_not_called()
+        mkdir.assert_not_called()
+
+    def test_dry_run_does_not_write(self):
+        self.assertEqual(self.apply(dry_run=True).failures, 0)
+        self.assertEqual(self.writes, [])
+        self.assertEqual(self.files[app.CODEX_CONFIG], self.config)
+
+    def test_malformed_config_is_preserved(self):
+        self.files[app.CODEX_CONFIG] = "model_auto_compact_token_limit = \n"
+        self.assertEqual(self.apply().failures, 1)
+        self.assertEqual(self.writes, [])
+
+    def test_overrides_are_reported_without_values_and_kept(self):
+        work = app.CODEX_CONFIG.parent / "work.config.toml"
+        self.files[app.CODEX_CONFIG] = (
+            "model_auto_compact_token_limit = 400000\n"
+            'model_auto_compact_token_limit_scope = "body_after_prefix"\n'
+            "[profiles.fast]\nmodel_auto_compact_token_limit = 123456\n"
+            "[profiles.plain]\nmodel = \"other\"\n"
+        )
+        self.files[work] = "model_auto_compact_token_limit = 123456\nmodel_context_window = 272000\n"
+        state = self.apply()
+        self.assertEqual((state.failures, state.warnings), (0, 4))
+        self.assertEqual(self.writes, [])
+        output = self.output.getvalue()
+        self.assertIn(f"model_auto_compact_token_limit in {work} overrides it", output)
+        self.assertIn(f"model_auto_compact_token_limit_scope in {app.CODEX_CONFIG}", output)
+        self.assertIn(f"model_context_window in {work} caps it", output)
+        self.assertIn("profiles.fast.model_auto_compact_token_limit", output)
+        self.assertNotIn("plain", output)
+        for value in ("123456", "272000", "body_after_prefix"):
+            self.assertNotIn(value, output)
+
+    def test_harmless_neighbors_are_not_reported(self):
+        work = app.CODEX_CONFIG.parent / "work.config.toml"
+        self.files[app.CODEX_CONFIG] = (
+            'model_auto_compact_token_limit_scope = "total"\nmodel_context_window = 500000\n'
+        )
+        self.files[work] = 'model = "gpt-6.1-sol"\n'
+        state = self.apply()
+        self.assertEqual((state.failures, state.warnings), (0, 0))
+
+    def test_small_or_odd_context_windows_are_reported(self):
+        for value in ("444444", '"500000"', "500000.0"):
+            with self.subTest(value=value):
+                self.output = io.StringIO()
+                self.files[app.CODEX_CONFIG] = f"model_context_window = {value}\n"
+                self.assertEqual(self.apply().warnings, 1)
+                self.assertIn("model_context_window in", self.output.getvalue())
+        self.files[app.CODEX_CONFIG] = "model_context_window = 444445\n"
+        self.assertEqual(self.apply().warnings, 0)
+
+    def test_small_window_with_total_scope_is_reported(self):
+        self.files[app.CODEX_CONFIG] = 'model_auto_compact_token_limit_scope = "total"\nmodel_context_window = 272000\n'
+        self.assertEqual(self.apply().warnings, 1)
+        self.assertIn("model_context_window in", self.output.getvalue())
+
+    def test_body_after_prefix_scope_has_no_window_cap(self):
+        # this scope skips the 90% cap; only the scope itself is reported
+        self.files[app.CODEX_CONFIG] = (
+            'model_auto_compact_token_limit_scope = "body_after_prefix"\nmodel_context_window = 272000\n'
+        )
+        self.assertEqual(self.apply().warnings, 1)
+        output = self.output.getvalue()
+        self.assertIn("model_auto_compact_token_limit_scope in", output)
+        self.assertNotIn("model_context_window", output)
+
+    def test_unreadable_profile_is_reported(self):
+        work = app.CODEX_CONFIG.parent / "work.config.toml"
+        self.files[work] = "model_auto_compact_token_limit = \n"
+        state = self.apply()
+        self.assertEqual((state.failures, state.warnings), (0, 1))
+        self.assertIn(f"cannot read or parse {work}", self.output.getvalue())
+
+    def test_step_runs_after_codex_model(self):
+        index = app.SETTINGS.index(app.setting_codex_model)
+        self.assertIs(app.SETTINGS[index + 1], app.setting_codex_autocompact)
+
+
 class FffMcpRemovalTests(unittest.TestCase):
     codex = (
         '# keep comment\nmodel = "keep-model"\n\n'

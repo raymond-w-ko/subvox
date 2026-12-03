@@ -30,6 +30,34 @@ The Codex model step writes `model = "gpt-6.1-sol"` and
 `model_reasoning_effort = "high"` to `~/.codex/config.toml`, preserving unrelated
 settings. The config file must already exist.
 
+The Codex auto-compact step pins the point where Codex compacts a conversation.
+It sets the top-level `model_auto_compact_token_limit` in `~/.codex/config.toml`
+to `400000` tokens (an integer; the constant is `CODEX_AUTO_COMPACT_TOKEN_LIMIT`).
+The file must already exist. Other keys, comments, and formatting are kept. Its
+diff is hidden and writes use permissions `600` on Unix, because the file holds
+the gateway key. A stored `400000.0` or `"400000"` is rewritten as the integer.
+The step does not set `model_auto_compact_token_limit_scope`. Its default,
+`total`, counts the full active context against the limit. The other value,
+`body_after_prefix`, counts only the tokens added after the context that a
+compaction carries forward.
+
+With the `total` scope, Codex caps the limit at 90% of the model context window.
+The `body_after_prefix` scope has no such cap. It applies the limit to the
+tokens after the prefix, and the usable context window stays a separate hard
+limit. The bundled catalog of
+codex 0.173.0 gives `gpt-6.1-sol` a window of 500000 tokens, so the cap is 450000
+and `400000` applies. A `model_context_window` below 444445 lowers the cap, and a
+model with a smaller window (such as the 272000-token `gpt-6-sol`) does too.
+These settings beat the value in `config.toml`: a selected profile file
+`~/.codex/<name>.config.toml` (`codex --profile <name>`), a trusted project's
+`.codex/config.toml`, and `-c model_auto_compact_token_limit=...` flags. No
+environment variable sets it. A legacy `[profiles.<name>]` table cannot set it,
+because codex ignores the key there. The step warns about each of these that it
+finds in `config.toml` and the profile files next to it: the key in a profile
+file, a scope other than `total`, a `model_context_window` that lowers the cap
+(only in a file whose scope is `total` or unset), and the key in a legacy profile table. It does not remove them. A warning names
+only where the setting is, never its value. Restart Codex to apply it.
+
 The fff steps remove the `fff` MCP server: `mcp_servers.fff` from
 `~/.codex/config.toml` (an emptied `mcp_servers` table goes too) and
 `mcpServers.fff` from `~/.claude.json`. Other servers and settings are kept. A
