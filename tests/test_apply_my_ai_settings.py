@@ -3,12 +3,13 @@
 import importlib.util
 import io
 import json
+import plistlib
 import subprocess
 import tempfile
 import unittest
 from contextlib import contextmanager, redirect_stdout
 from pathlib import Path
-from unittest.mock import call, patch
+from unittest.mock import call, mock_open, patch
 
 import tomlkit
 
@@ -933,6 +934,304 @@ class ClaudeAutoCompactTests(unittest.TestCase):
     def test_step_runs_after_agents_md(self):
         index = app.SETTINGS.index(app.setting_claude_agents_md)
         self.assertIs(app.SETTINGS[index + 1], app.setting_claude_autocompact)
+
+
+class ClaudeCleanupPeriodTests(unittest.TestCase):
+    managed_dir = Path("/managed-test")
+
+    def setUp(self):
+        self.files = {
+            app.CLAUDE_SETTINGS: json.dumps({
+                "env": {"ANTHROPIC_AUTH_TOKEN": "test-secret-token"},
+                "autoCompactWindow": 400000,
+            }),
+        }
+        self.writes = []
+        self.output = io.StringIO()
+        self.addCleanup(patch.stopall)
+        patch.object(app, "WINDOWS", False).start()
+        patch.object(app, "CLAUDE_MANAGED_SETTINGS_DIR", self.managed_dir).start()
+        patch.object(Path, "is_file", lambda path: path in self.files).start()
+        patch.object(Path, "read_text", lambda path: self.read(path)).start()
+        patch.object(Path, "write_text", lambda path, text: self.write(path, text)).start()
+        patch.object(Path, "read_bytes", lambda path: self.read(path)).start()
+        patch.object(Path, "glob", lambda path, pattern: self.glob(path, pattern)).start()
+        self.chmod = patch.object(Path, "chmod").start()
+        # a plain Linux machine unless a test says otherwise
+        patch.object(app, "USE_COLOR", False).start()
+        patch.dict(app.os.environ, {}, clear=False).start()
+        patch.object(app.sys, "platform", "linux").start()
+        self.real_is_wsl = app.is_wsl
+        patch.object(app, "is_wsl", lambda: False).start()
+        self.run = patch.object(app.subprocess, "run", side_effect=AssertionError("unexpected run")).start()
+
+    def read(self, path):
+        if path not in self.files:
+            raise FileNotFoundError(path)
+        return self.files[path]
+
+    def write(self, path, text):
+        self.files[path] = text
+        self.writes.append(path)
+
+    def glob(self, path, pattern):
+        self.assertEqual(pattern, "*.json")
+        return iter([file for file in self.files if file.parent == path and file.suffix == ".json"])
+
+    def warnings_of(self, state):
+        lines = [line for line in self.output.getvalue().splitlines() if "WARN" in line]
+        self.assertEqual(len(lines), state.warnings)
+        self.assertNotIn("test-secret", self.output.getvalue())
+        return lines
+
+    def apply(self, dry_run=False):
+        state = app.State(dry_run)
+        with redirect_stdout(self.output):
+            app.setting_claude_cleanup_period(state)
+        return state
+
+    def settings(self):
+        return json.loads(self.files[app.CLAUDE_SETTINGS])
+
+    def test_retention_is_100_years_and_never_zero(self):
+        self.assertEqual(app.CLAUDE_CLEANUP_PERIOD_DAYS, 36500)
+
+    def test_sets_int_period_and_keeps_other_keys_privately(self):
+        self.assertEqual(self.apply().failures, 0)
+        settings = self.settings()
+        self.assertEqual(settings["cleanupPeriodDays"], 36500)
+        self.assertIs(type(settings["cleanupPeriodDays"]), int)
+        self.assertEqual(settings["autoCompactWindow"], 400000)
+        self.assertEqual(settings["env"]["ANTHROPIC_AUTH_TOKEN"], "test-secret-token")
+        self.chmod.assert_called_with(0o600)
+        self.assertNotIn("test-secret-token", self.output.getvalue())
+
+    def test_already_set_is_a_no_op(self):
+        self.files[app.CLAUDE_SETTINGS] = json.dumps({"cleanupPeriodDays": 36500})
+        state = self.apply()
+        self.assertEqual((state.failures, state.warnings), (0, 0))
+        self.assertEqual(self.writes, [])
+
+    def test_other_values_are_replaced(self):
+        for value in (0, 30, "36500", 36500.0):
+            with self.subTest(value=value):
+                self.files[app.CLAUDE_SETTINGS] = json.dumps({"cleanupPeriodDays": value})
+                self.assertEqual(self.apply().failures, 0)
+                self.assertEqual(self.settings()["cleanupPeriodDays"], 36500)
+                self.assertIs(type(self.settings()["cleanupPeriodDays"]), int)
+
+    def test_missing_settings_file_is_created_privately(self):
+        self.files.pop(app.CLAUDE_SETTINGS)
+        stream = io.StringIO()
+        with (
+            patch.object(Path, "open") as opened,
+            patch.object(Path, "mkdir"),
+            patch.object(app.os, "chmod") as os_chmod,
+        ):
+            opened.return_value.__enter__.return_value = stream
+            self.assertEqual(self.apply().failures, 0)
+        self.assertEqual(json.loads(stream.getvalue()), {"cleanupPeriodDays": 36500})
+        os_chmod.assert_called_once_with(app.CLAUDE_SETTINGS, 0o600)
+
+    def test_dry_run_does_not_write(self):
+        before = self.files[app.CLAUDE_SETTINGS]
+        self.assertEqual(self.apply(dry_run=True).failures, 0)
+        self.assertEqual(self.writes, [])
+        self.assertEqual(self.files[app.CLAUDE_SETTINGS], before)
+        self.assertIn("set cleanupPeriodDays", self.output.getvalue())
+        self.files.pop(app.CLAUDE_SETTINGS)
+        with patch.object(Path, "open") as opened, patch.object(Path, "mkdir") as mkdir:
+            self.assertEqual(self.apply(dry_run=True).failures, 0)
+        opened.assert_not_called()
+        mkdir.assert_not_called()
+        self.assertEqual(self.writes, [])
+
+    def test_managed_files_are_reported_without_values_and_kept(self):
+        main = self.managed_dir / "managed-settings.json"
+        drop_in = self.managed_dir / "managed-settings.d"
+        self.files.update({
+            main: json.dumps({"cleanupPeriodDays": "test-secret-main"}),
+            drop_in / "10-retention.json": json.dumps({"cleanupPeriodDays": "test-secret-drop-in"}),
+            drop_in / "20-other.json": json.dumps({"other": "test-secret-other"}),
+            drop_in / "30-broken.json": "{invalid",
+            drop_in / ".40-hidden.json": json.dumps({"cleanupPeriodDays": "test-secret-hidden"}),
+            drop_in / ".50-hidden-broken.json": "{invalid",
+        })
+        before = dict(self.files)
+        state = self.apply()
+        self.assertEqual(state.failures, 0)
+        self.assertEqual(self.writes, [app.CLAUDE_SETTINGS])
+        for path in before:
+            if path != app.CLAUDE_SETTINGS:
+                self.assertEqual(self.files[path], before[path])
+        self.assertEqual(self.warnings_of(state), [
+            f"  WARN  claude: managed policy {main} sets cleanupPeriodDays, which may override it",
+            f"  WARN  claude: managed policy {drop_in / '10-retention.json'} sets cleanupPeriodDays, which may override it",
+            f"  WARN  claude: cannot read or parse {drop_in / '30-broken.json'} to look for overrides",
+        ])
+
+    def test_hidden_drop_ins_are_skipped(self):
+        drop_in = self.managed_dir / "managed-settings.d"
+        self.files[drop_in / ".hidden.json"] = json.dumps({"cleanupPeriodDays": 1})
+        self.assertEqual(app.managed_settings_files(self.managed_dir), [])
+
+    def test_linux_reads_no_plist_or_registry(self):
+        self.files[app.CLAUDE_MANAGED_PREFERENCES / f"{app.CLAUDE_POLICY_DOMAIN}.plist"] = b"test-secret"
+        self.assertEqual(app.claude_managed_policies(), [])
+        self.run.assert_not_called()
+
+    def test_macos_managed_preferences_are_checked(self):
+        patch.object(app.sys, "platform", "darwin").start()
+        patch.object(app.getpass, "getuser", return_value="tester").start()
+        device = app.CLAUDE_MANAGED_PREFERENCES / f"{app.CLAUDE_POLICY_DOMAIN}.plist"
+        user = app.CLAUDE_MANAGED_PREFERENCES / "tester" / f"{app.CLAUDE_POLICY_DOMAIN}.plist"
+        self.files[device] = plistlib.dumps({"cleanupPeriodDays": 7, "model": "test-secret-model"}, fmt=plistlib.FMT_BINARY)
+        self.files[user] = b"test-secret-not-a-plist"
+        state = self.apply()
+        self.assertEqual(state.failures, 0)
+        self.assertEqual(self.warnings_of(state), [
+            f"  WARN  claude: managed policy {device} sets cleanupPeriodDays, which may override it",
+            f"  WARN  claude: cannot read or parse {user} to look for overrides",
+        ])
+
+    def test_macos_without_plists_or_user_name_warns_nothing(self):
+        patch.object(app.sys, "platform", "darwin").start()
+        patch.object(app.getpass, "getuser", side_effect=OSError("no user")).start()
+        state = self.apply()
+        self.assertEqual((state.failures, state.warnings), (0, 0))
+
+    def fake_winreg(self, values):
+        """A stand-in winreg module; `values` maps a hive constant to (value, kind) or an exception."""
+        hklm, hkcu, reg_sz, reg_expand_sz, reg_dword = "HKLM", "HKCU", 1, 2, 4
+
+        @contextmanager
+        def open_key(root, key):
+            self.assertEqual(key, r"SOFTWARE\Policies\ClaudeCode")
+            if isinstance(values.get(root), Exception):
+                raise values[root]
+            if root not in values:
+                raise FileNotFoundError(key)
+            yield root
+
+        def query(key, name):
+            self.assertEqual(name, "Settings")
+            return values[key]
+
+        module = type(app)("winreg")
+        module.HKEY_LOCAL_MACHINE, module.HKEY_CURRENT_USER = hklm, hkcu
+        module.REG_SZ, module.REG_EXPAND_SZ, module.REG_DWORD = reg_sz, reg_expand_sz, reg_dword
+        module.OpenKey, module.QueryValueEx = open_key, query
+        return module
+
+    def test_windows_registry_is_checked(self):
+        patch.object(app, "WINDOWS", True).start()
+        cases = {
+            "both set": ({
+                "HKLM": ('{"cleanupPeriodDays": "test-secret-hklm"}', 1),
+                "HKCU": ('{"cleanupPeriodDays": "test-secret-hkcu"}', 2),
+            }, ["HKLM:may", "HKCU:may"]),
+            "absent": ({}, []),
+            "other keys": ({"HKLM": ('{"model": "test-secret"}', 1)}, []),
+            "unreadable": ({
+                "HKLM": PermissionError("test-secret-denied"),
+                "HKCU": (4, 4),
+            }, ["HKLM:cannot", "HKCU:cannot"]),
+            "bad json": ({"HKLM": ("test-secret{", 1)}, ["HKLM:cannot"]),
+        }
+        for name, (values, expected) in cases.items():
+            with self.subTest(name), patch.dict(app.sys.modules, {"winreg": self.fake_winreg(values)}):
+                self.output = io.StringIO()
+                state = self.apply()
+                self.assertEqual(state.failures, 0)
+                found = []
+                for line in self.warnings_of(state):
+                    hive = "HKLM" if "HKLM\\SOFTWARE" in line else "HKCU"
+                    found.append(f"{hive}:{'may' if 'sets cleanupPeriodDays' in line else 'cannot'}")
+                self.assertEqual(found, expected)
+        self.run.assert_not_called()
+
+    def reg_exe(self, results):
+        """subprocess.run for reg.exe; `results` maps a hive to (exit code, stdout) or an exception."""
+        def run(args, **kwargs):
+            self.assertEqual(args[0], str(app.WSL_REG_EXE))
+            self.assertEqual(args[1], "query")
+            self.assertEqual(args[3:], ["/v", "Settings"])
+            self.assertEqual(kwargs["timeout"], 5)
+            hive, key = args[2].split("\\", 1)
+            self.assertEqual(key, r"SOFTWARE\Policies\ClaudeCode")
+            result = results.get(hive, (1, "ERROR: The system was unable to find the specified registry key or value.\r\n"))
+            if isinstance(result, Exception):
+                raise result
+            code, out = result
+            return subprocess.CompletedProcess(args, code, out.encode(), b"")
+        return run
+
+    def test_wsl_reads_windows_policy(self):
+        patch.object(app, "is_wsl", lambda: True).start()
+        self.files[app.WSL_REG_EXE] = b""
+        windows = app.WSL_WINDOWS_MANAGED_SETTINGS_DIR / "managed-settings.json"
+        self.files[windows] = json.dumps({"cleanupPeriodDays": "test-secret-file"})
+        hklm = (
+            "\r\nHKEY_LOCAL_MACHINE\\SOFTWARE\\Policies\\ClaudeCode\r\n"
+            '    Settings    REG_SZ    {"cleanupPeriodDays": 1, "x": "test-secret"}\r\n\r\n'
+        )
+        self.run.side_effect = self.reg_exe({"HKLM": (0, hklm), "HKCU": (1, "ERROR: Access is denied.")})
+        state = self.apply()
+        self.assertEqual(state.failures, 0)
+        self.assertEqual(self.warnings_of(state), [
+            f"  WARN  claude: managed policy {windows} sets cleanupPeriodDays, which may override it",
+            "  WARN  claude: managed policy HKLM\\SOFTWARE\\Policies\\ClaudeCode sets cleanupPeriodDays, which may override it",
+            r"  WARN  claude: cannot read or parse HKCU\SOFTWARE\Policies\ClaudeCode to look for overrides",
+        ])
+
+    def test_wsl_registry_failures_do_not_crash(self):
+        patch.object(app, "is_wsl", lambda: True).start()
+        self.files[app.WSL_REG_EXE] = b""
+        self.run.side_effect = self.reg_exe({
+            "HKLM": subprocess.TimeoutExpired("reg.exe", 5),
+            "HKCU": (0, "no settings value here"),
+        })
+        state = self.apply()
+        self.assertEqual(state.failures, 0)
+        self.assertEqual(len(self.warnings_of(state)), 2)
+        self.output = io.StringIO()
+        self.run.side_effect = self.reg_exe({"HKLM": OSError("cannot spawn")})
+        state = self.apply()
+        self.assertEqual((state.failures, state.warnings), (0, 1))
+
+    def test_wsl_without_reg_exe_or_policy_warns_nothing(self):
+        patch.object(app, "is_wsl", lambda: True).start()
+        state = self.apply()
+        self.assertEqual((state.failures, state.warnings), (0, 0))
+        self.run.assert_not_called()
+        self.files[app.WSL_REG_EXE] = b""
+        self.run.side_effect = self.reg_exe({})
+        state = self.apply()
+        self.assertEqual((state.failures, state.warnings), (0, 0))
+        self.assertEqual(self.run.call_count, 2)
+
+    def test_is_wsl(self):
+        is_wsl = self.real_is_wsl
+        app.os.environ.pop("WSL_DISTRO_NAME", None)
+        with patch.dict(app.os.environ, {"WSL_DISTRO_NAME": "Ubuntu"}):
+            self.assertTrue(is_wsl())
+        with patch("builtins.open", mock_open(read_data="Linux version 6.6.87.2-microsoft-standard-WSL2")):
+            self.assertTrue(is_wsl())
+        with patch("builtins.open", mock_open(read_data="Linux version 6.18.65")):
+            self.assertFalse(is_wsl())
+        with patch("builtins.open", side_effect=OSError("no /proc")):
+            self.assertFalse(is_wsl())
+        with patch.object(app.sys, "platform", "darwin"), patch.dict(app.os.environ, {"WSL_DISTRO_NAME": "Ubuntu"}):
+            self.assertFalse(is_wsl())
+
+    def test_malformed_settings_are_preserved(self):
+        self.files[app.CLAUDE_SETTINGS] = '{"cleanupPeriodDays": invalid}'
+        self.assertEqual(self.apply().failures, 1)
+        self.assertEqual(self.writes, [])
+
+    def test_step_runs_after_autocompact(self):
+        index = app.SETTINGS.index(app.setting_claude_autocompact)
+        self.assertIs(app.SETTINGS[index + 1], app.setting_claude_cleanup_period)
 
 
 class CodexAutoCompactTests(unittest.TestCase):

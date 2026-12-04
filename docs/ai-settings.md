@@ -161,6 +161,51 @@ that it finds in the settings file or the script's environment, but it does not
 remove it. A warning names only where the override is, never its value. A stored
 `400000.0` is rewritten as the integer `400000`. Restart Claude Code to apply it.
 
+The transcript retention step keeps Claude Code session transcripts for 100
+years. Claude Code deletes transcripts older than `cleanupPeriodDays` (default
+30 days) when it starts. The step sets the top-level `cleanupPeriodDays` in
+`~/.claude/settings.json` to `36500` (the constant is
+`CLAUDE_CLEANUP_PERIOD_DAYS`), with the same file handling as the auto-compact
+step. It does not use `0`: older Claude Code versions turned off transcripts
+with it, and current versions reject it, because the value must be a positive
+integer. Project, local, and `--settings` values merge with the user value by
+the longest period, so they cannot shorten it.
+
+A value in a managed policy source may beat it. The step reads each source
+read-only and warns when it sets `cleanupPeriodDays`. A warning names only the
+source, never its value, and the step removes nothing. A source that is there
+but cannot be read or parsed gives a warning too; a missing source gives none.
+The sources are:
+
+- All platforms: `managed-settings.json` and `managed-settings.d/*.json` in
+  `/etc/claude-code` (Linux and WSL), `/Library/Application Support/ClaudeCode`
+  (macOS), or `C:\Program Files\ClaudeCode` (Windows). Hidden drop-in files are
+  skipped, as Claude Code ignores them.
+- macOS: the `com.anthropic.claudecode` managed preferences, in
+  `/Library/Managed Preferences/com.anthropic.claudecode.plist` and
+  `/Library/Managed Preferences/<user>/com.anthropic.claudecode.plist`, read
+  with `plistlib`.
+- Windows: the JSON `Settings` value under
+  `HKLM\SOFTWARE\Policies\ClaudeCode` and `HKCU\SOFTWARE\Policies\ClaudeCode`,
+  read with `winreg`.
+- WSL: the Windows policy, which Claude Code reads when the Windows policy turns
+  on `wslInheritsWindowsSettings`. The step reads the files in
+  `/mnt/c/Program Files/ClaudeCode`, and the two registry values with
+  `/mnt/c/Windows/System32/reg.exe query` (5-second limit). When `reg.exe` is
+  missing, the registry is skipped. A `reg.exe` error message in a language
+  other than English shows as "cannot read".
+
+The warnings say "may override it", because the sources have a priority order
+and a later drop-in file can replace an earlier value. Server-managed settings
+of an organization, and HIPAA or ZDR organizations, can also limit retention;
+the script cannot see those.
+
+Codex has no session-retention setting. Codex 0.173.0 does not delete old
+rollouts in `~/.codex/sessions` or `~/.codex/archived_sessions` by age; a
+thread is deleted only on an explicit delete request. `[history] max_bytes`
+trims only the prompt history `~/.codex/history.jsonl`, so the script does not
+set it.
+
 The shell step makes the Claude Code Bash tool run bash. Without
 `CLAUDE_CODE_SHELL`, Claude Code uses `$SHELL` when it is bash or zsh, and
 otherwise the first zsh, then bash, that it finds. Fish is not supported, so a

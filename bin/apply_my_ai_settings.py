@@ -25,10 +25,12 @@ from __future__ import annotations
 
 import argparse
 import difflib
+import getpass
 import hashlib
 import json
 import os
 import platform
+import plistlib
 import re
 import shutil
 import subprocess
@@ -61,7 +63,24 @@ CLAUDE_PLUGINS = [
 CLAUDE_UNINSTALL_PLUGINS = ["fable-advisor@fable-advisor"]
 CLAUDE_AUTO_COMPACT_WINDOW = 400000
 CODEX_AUTO_COMPACT_TOKEN_LIMIT = 400000
+# 100 years; not 0: older Claude Code turned off transcripts with it, current versions reject it
+CLAUDE_CLEANUP_PERIOD_DAYS = 36500
 WINDOWS = os.name == "nt"
+# the system folder of Claude Code managed settings (managed-settings.json and managed-settings.d/)
+if WINDOWS:
+    CLAUDE_MANAGED_SETTINGS_DIR = Path(r"C:\Program Files\ClaudeCode")
+elif sys.platform == "darwin":
+    CLAUDE_MANAGED_SETTINGS_DIR = Path("/Library/Application Support/ClaudeCode")
+else:
+    CLAUDE_MANAGED_SETTINGS_DIR = Path("/etc/claude-code")
+# where else Claude Code reads managed policy (see claude_managed_policies)
+CLAUDE_POLICY_DOMAIN = "com.anthropic.claudecode"
+CLAUDE_MANAGED_PREFERENCES = Path("/Library/Managed Preferences")
+CLAUDE_POLICY_KEY = r"SOFTWARE\Policies\ClaudeCode"
+WSL_WINDOWS_MANAGED_SETTINGS_DIR = Path("/mnt/c/Program Files/ClaudeCode")
+WSL_REG_EXE = Path("/mnt/c/Windows/System32/reg.exe")
+# a policy source that is not there, unlike None, a source that cannot be read
+ABSENT = object()
 FFF_REPO = "dmtrKovalenko/fff"
 FFF_MCP_NAME = "fff-mcp.exe" if WINDOWS else "fff-mcp"
 # upstream's installer defaults to ~/.local/bin; on unix ~/bin is where the
@@ -1262,6 +1281,148 @@ def setting_claude_autocompact(state: State) -> None:
         state.warn("claude: env.CLAUDE_CODE_AUTO_COMPACT_WINDOW in the settings overrides it")
 
 
+def read_policy_document(where: str, read: Callable[[], Any]) -> tuple[str, Any]:
+    """Run `read` and return (where, document); the document is None when it fails.
+
+    A failed read or parse never stops the script: the caller warns instead.
+    """
+    try:
+        return where, read()
+    except Exception:  # plistlib, json, winreg, and file errors differ; all mean "cannot read"
+        return where, None
+
+
+def managed_settings_files(folder: Path) -> list[Path]:
+    """managed-settings.json, then managed-settings.d/*.json in name order, as Claude Code reads them.
+
+    Hidden files are skipped, as Claude Code ignores them.
+    """
+    try:
+        drop_ins = sorted(
+            path for path in (folder / "managed-settings.d").glob("*.json") if not path.name.startswith(".")
+        )
+    except OSError:
+        drop_ins = []
+    return [path for path in [folder / "managed-settings.json", *drop_ins] if path.is_file()]
+
+
+def is_wsl() -> bool:
+    """True inside Windows Subsystem for Linux."""
+    if not sys.platform.startswith("linux"):
+        return False
+    if os.environ.get("WSL_DISTRO_NAME"):
+        return True
+    try:
+        with open("/proc/version", encoding="utf-8") as stream:
+            return "microsoft" in stream.read().lower()
+    except OSError:
+        return False
+
+
+def read_windows_registry_policy(hive: str) -> Any:
+    """The Settings value under <hive>\\SOFTWARE\\Policies\\ClaudeCode as a document, or ABSENT."""
+    import winreg  # only on Windows
+
+    root = winreg.HKEY_LOCAL_MACHINE if hive == "HKLM" else winreg.HKEY_CURRENT_USER
+    try:
+        with winreg.OpenKey(root, CLAUDE_POLICY_KEY) as key:
+            value, kind = winreg.QueryValueEx(key, "Settings")
+    except FileNotFoundError:
+        return ABSENT
+    if kind not in (winreg.REG_SZ, winreg.REG_EXPAND_SZ):
+        raise ValueError("Settings is not a string")
+    return json.loads(value)
+
+
+def read_wsl_registry_policy(hive: str) -> Any:
+    """The same Settings value, read from WSL with the read-only `reg.exe query`, or ABSENT."""
+    if not WSL_REG_EXE.is_file():
+        return ABSENT
+    result = subprocess.run(
+        [str(WSL_REG_EXE), "query", f"{hive}\\{CLAUDE_POLICY_KEY}", "/v", "Settings"],
+        capture_output=True,
+        stdin=subprocess.DEVNULL,
+        cwd=WSL_REG_EXE.parent,
+        timeout=5,
+    )
+    output = (result.stdout + result.stderr).decode("utf-8", errors="replace")
+    if result.returncode != 0:
+        if "unable to find" in output.lower():
+            return ABSENT
+        raise OSError("reg.exe query failed")
+    for line in output.splitlines():
+        match = re.match(r"\s*Settings\s+REG_(?:EXPAND_)?SZ\s+(.*)$", line)
+        if match:
+            return json.loads(match.group(1))
+    raise ValueError("Settings is not a string")
+
+
+def claude_managed_policies() -> list[tuple[str, Any]]:
+    """Each Claude Code managed policy source present on this machine, as (where, document).
+
+    The document is None when the source is there but cannot be read or parsed.
+    Linux, macOS, and Windows: the managed settings files in CLAUDE_MANAGED_SETTINGS_DIR.
+    macOS: also the com.anthropic.claudecode managed preferences plists, for the
+    device and for this user. Windows: also the Settings value in the HKLM and HKCU
+    registry keys. WSL: also the Windows policy (the files in C:\\Program Files\\ClaudeCode
+    and the HKLM and HKCU values, read with reg.exe), which Claude Code reads when
+    the Windows policy turns on wslInheritsWindowsSettings.
+    """
+    files = managed_settings_files(CLAUDE_MANAGED_SETTINGS_DIR)
+    if is_wsl():
+        files += managed_settings_files(WSL_WINDOWS_MANAGED_SETTINGS_DIR)
+    found = [read_policy_document(str(path), lambda path=path: json.loads(path.read_text())) for path in files]
+    if sys.platform == "darwin":
+        plists = [CLAUDE_MANAGED_PREFERENCES / f"{CLAUDE_POLICY_DOMAIN}.plist"]
+        try:
+            user = getpass.getuser()
+        except Exception:  # no user name; the per-user plist cannot be found
+            user = ""
+        if user and "/" not in user and user not in (".", ".."):
+            plists.append(CLAUDE_MANAGED_PREFERENCES / user / f"{CLAUDE_POLICY_DOMAIN}.plist")
+        for path in plists:
+            if path.is_file():
+                found.append(read_policy_document(str(path), lambda path=path: plistlib.loads(path.read_bytes())))
+    registry = read_windows_registry_policy if WINDOWS else read_wsl_registry_policy if is_wsl() else None
+    if registry is not None:
+        for hive in ("HKLM", "HKCU"):
+            where, doc = read_policy_document(f"{hive}\\{CLAUDE_POLICY_KEY}", lambda hive=hive: registry(hive))
+            if doc is not ABSENT:
+                found.append((where, doc))
+    return found
+
+
+def setting_claude_cleanup_period(state: State) -> None:
+    """Keep Claude Code transcripts for CLAUDE_CLEANUP_PERIOD_DAYS days (100 years).
+
+    The top-level cleanupPeriodDays in ~/.claude/settings.json is the user value.
+    Claude Code deletes transcripts older than it at startup (default 30 days).
+    0 is not used: older versions turned off transcripts with it, and current
+    versions reject it (the value must be a positive integer). Project, local,
+    and --settings values merge with it by the longest period, so they cannot
+    shorten it. A value in a managed policy source (see claude_managed_policies)
+    may beat it; those are reported, never with their value, and not removed.
+    Managed settings from an organization's server, and HIPAA or ZDR
+    organizations, can also limit it; the script cannot see those.
+    """
+    header("claude: transcript retention")
+    if not ensure_entry(
+        state,
+        CLAUDE_SETTINGS,
+        ["cleanupPeriodDays"],
+        CLAUDE_CLEANUP_PERIOD_DAYS,
+        "claude",
+        create=True,
+    ):
+        return
+    # report only where an override is, never its value
+    for where, doc in claude_managed_policies():
+        if doc is None:
+            state.warn(f"claude: cannot read or parse {where} to look for overrides")
+        elif isinstance(doc, dict) and "cleanupPeriodDays" in doc:
+            state.warn(f"claude: managed policy {where} sets cleanupPeriodDays, which may override it")
+
+
 def is_working_bash(path: str) -> bool:
     """True when `path` runs as bash; zsh, sh, and fish do not set BASH_VERSION."""
     try:
@@ -1407,6 +1568,7 @@ SETTINGS: list[Callable[[State], None]] = [
     setting_claude_plugins,
     setting_claude_agents_md,
     setting_claude_autocompact,
+    setting_claude_cleanup_period,
     setting_claude_shell,
     setting_skill_symlinks,
 ]
