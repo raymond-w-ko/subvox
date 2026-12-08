@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from contextlib import contextmanager, redirect_stdout
 from pathlib import Path
-from unittest.mock import call, mock_open, patch
+from unittest.mock import Mock, call, mock_open, patch
 
 import tomlkit
 
@@ -1560,6 +1560,127 @@ class FffMcpRemovalTests(unittest.TestCase):
         self.assertIn(app.setting_claude_fff_mcp_absent, app.SETTINGS)
         for setting in (app.setting_fff_mcp_binary, app.setting_codex_fff_mcp, app.setting_claude_fff_mcp):
             self.assertNotIn(setting, app.SETTINGS)
+
+
+class PlaywrightMcpTests(unittest.TestCase):
+    codex = (
+        '# keep comment\nmodel = "keep-model"\n\n'
+        '[model_providers.aivac]\nexperimental_bearer_token = "test-codex-key"\n'
+    )
+    claude = {
+        "numStartups": 7,
+        "mcpServers": {"other": {"command": "/other", "env": {"OTHER_TOKEN": "test-claude-mcp-secret"}}},
+    }
+    codex_entry = {"command": "npx", "args": ["@playwright/mcp@latest"]}
+    claude_entry = {"type": "stdio", "command": "npx", "args": ["@playwright/mcp@latest"], "env": {}}
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.addCleanup(patch.stopall)
+        self.codex_path = Path(tmp.name) / "config.toml"
+        self.claude_path = Path(tmp.name) / ".claude.json"
+        patch.object(app, "CODEX_CONFIG", self.codex_path).start()
+        patch.object(app, "CLAUDE_CONFIG", self.claude_path).start()
+        patch.object(app, "WINDOWS", False).start()
+        self.codex_path.write_text(self.codex)
+        self.claude_path.write_text(json.dumps(self.claude, indent=2) + "\n")
+        self.output = io.StringIO()
+
+    def apply(self, dry_run=False):
+        state = app.State(dry_run)
+        with redirect_stdout(self.output):
+            app.setting_codex_playwright_mcp(state)
+            app.setting_claude_playwright_mcp(state)
+        return state
+
+    def snapshot(self):
+        return {path: (path.read_text(), path.stat().st_mtime_ns) for path in (self.codex_path, self.claude_path)}
+
+    def run_main(self, argv, npx):
+        which = lambda name: npx if name == "npx" else None
+        with patch.object(app.shutil, "which", side_effect=which), redirect_stdout(self.output):
+            return app.main(argv)
+
+    def test_both_entries_written_and_other_content_kept(self):
+        self.assertEqual(self.apply().failures, 0)
+        text = self.codex_path.read_text()
+        codex = tomlkit.parse(text)
+        self.assertEqual(codex["mcp_servers"]["playwright"].unwrap(), self.codex_entry)
+        self.assertIn('[mcp_servers.playwright]\ncommand = "npx"\nargs = ["@playwright/mcp@latest"]\n', text)
+        self.assertEqual(codex["model"], "keep-model")
+        self.assertEqual(codex["model_providers"]["aivac"]["experimental_bearer_token"], "test-codex-key")
+        self.assertIn("# keep comment", text)
+        self.assertEqual(json.loads(self.claude_path.read_text()), {
+            "numStartups": 7,
+            "mcpServers": {**self.claude["mcpServers"], "playwright": self.claude_entry},
+        })
+        for secret in ("test-codex-key", "test-claude-mcp-secret"):
+            self.assertNotIn(secret, self.output.getvalue())
+        if app.os.name != "nt":
+            for path in (self.codex_path, self.claude_path):
+                self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+
+    def test_stale_entries_are_replaced(self):
+        self.codex_path.write_text(self.codex + '[mcp_servers.playwright]\ncommand = "/old/npx"\nargs = []\n')
+        self.claude_path.write_text(json.dumps({"mcpServers": {"playwright": {"command": "npx", "args": ["-y"]}}}))
+        self.assertEqual(self.apply().failures, 0)
+        self.assertEqual(tomlkit.parse(self.codex_path.read_text())["mcp_servers"]["playwright"].unwrap(), self.codex_entry)
+        self.assertEqual(json.loads(self.claude_path.read_text())["mcpServers"]["playwright"], self.claude_entry)
+
+    def test_windows_claude_runs_npx_through_cmd(self):
+        with patch.object(app, "WINDOWS", True):
+            self.assertEqual(self.apply().failures, 0)
+        self.assertEqual(json.loads(self.claude_path.read_text())["mcpServers"]["playwright"], {
+            "type": "stdio", "command": "cmd", "args": ["/c", "npx", "@playwright/mcp@latest"], "env": {},
+        })
+        self.assertEqual(tomlkit.parse(self.codex_path.read_text())["mcp_servers"]["playwright"].unwrap(), self.codex_entry)
+
+    def test_already_correct_is_a_no_op(self):
+        self.assertEqual(self.apply().failures, 0)
+        before = self.snapshot()
+        self.output = io.StringIO()
+        self.assertEqual(self.apply().failures, 0)
+        self.assertEqual(before, self.snapshot())
+        self.assertEqual(self.output.getvalue().count("already correct"), 2)
+
+    def test_dry_run_writes_nothing(self):
+        before = self.snapshot()
+        self.assertEqual(self.apply(dry_run=True).failures, 0)
+        self.assertEqual(before, self.snapshot())
+        self.assertIn("set mcp_servers.playwright", self.output.getvalue())
+        self.assertIn("set mcpServers.playwright", self.output.getvalue())
+
+    def test_missing_configs_fail_without_creating_them(self):
+        self.codex_path.unlink()
+        self.claude_path.unlink()
+        self.assertEqual(self.apply().failures, 2)
+        self.assertFalse(self.codex_path.exists())
+        self.assertFalse(self.claude_path.exists())
+
+    def test_missing_npx_aborts_before_any_setting(self):
+        for argv in ([], ["--dry-run"]):
+            with self.subTest(argv=argv):
+                setting = Mock()
+                before = self.snapshot()
+                with patch.object(app, "SETTINGS", [setting, app.setting_codex_playwright_mcp]):
+                    self.assertEqual(self.run_main(argv, npx=None), 1)
+                setting.assert_not_called()
+                self.assertEqual(before, self.snapshot())
+                self.assertIn("npx not found on PATH", self.output.getvalue())
+
+    def test_npx_on_path_runs_the_settings(self):
+        with patch.object(app, "SETTINGS", [app.setting_codex_playwright_mcp, app.setting_claude_playwright_mcp]):
+            self.assertEqual(self.run_main([], npx="/usr/bin/npx"), 0)
+        self.assertIn("playwright", json.loads(self.claude_path.read_text())["mcpServers"])
+        self.assertIn("playwright", tomlkit.parse(self.codex_path.read_text())["mcp_servers"])
+
+    def test_steps_run_after_fff_removal(self):
+        index = app.SETTINGS.index(app.setting_claude_fff_mcp_absent)
+        self.assertEqual(
+            app.SETTINGS[index + 1:index + 3],
+            [app.setting_codex_playwright_mcp, app.setting_claude_playwright_mcp],
+        )
 
 
 class WorkingBashTests(unittest.TestCase):

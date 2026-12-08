@@ -79,6 +79,22 @@ binary also runs on NixOS. An installed version equal to or newer than the lates
 stable release is kept. Dry runs only report the download. The step then runs an
 MCP `initialize` handshake and registers the path with Codex and Claude Code.
 
+The Playwright steps register Microsoft's [Playwright MCP server](https://github.com/microsoft/playwright-mcp)
+with the one-line command from its README, `npx @playwright/mcp@latest`. npx downloads and caches
+the package, so nothing else is installed. Codex gets `[mcp_servers.playwright]` in
+`~/.codex/config.toml` with `command = "npx"` and `args = ["@playwright/mcp@latest"]`. Claude Code
+gets the user-scope entry `mcpServers.playwright` in `~/.claude.json`, the same entry that
+`claude mcp add -s user playwright -- npx @playwright/mcp@latest` writes. On native Windows, the
+Claude entry runs `cmd /c npx ...`, because `npx` is a `.cmd` script there; Codex finds `npx.cmd`
+itself. `command` is plain `npx`, found on PATH, so it survives Nix rebuilds. Both files must
+already exist. Each entry is replaced as a whole, so extra arguments added by hand are removed.
+No startup timeout is set: the Codex default of 30 seconds covers the first run, which downloads
+the package. npx is a hard requirement: the script checks for `npx` on PATH before any step,
+and without it prints a failure and exits with status 1. It then changes no file, also in a dry run.
+On NixOS, the server starts, but its default browser, the `chrome` channel at
+`/opt/google/chrome/chrome`, is not there, and browsers that Playwright downloads usually do not run.
+Pass a Nix browser with `--executable-path` or `PLAYWRIGHT_MCP_EXECUTABLE_PATH`; the script does not do this.
+
 The gateway step reads `base_url` and `api_key` and applies:
 
 - `~/.codex/config.toml`: selects `cliproxyapi` and replaces its provider table

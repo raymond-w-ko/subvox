@@ -88,6 +88,9 @@ FFF_MCP_NAME = "fff-mcp.exe" if WINDOWS else "fff-mcp"
 FFF_MCP_DIR = HOME / ".local" / "bin" if WINDOWS else HOME / "bin"
 FFF_MCP_BIN = FFF_MCP_DIR / FFF_MCP_NAME
 FFF_MCP_ENV = {"FFF_MCP_IDLE_TIMEOUT_SECS": "0"}
+# the self-contained one-line command from the README of microsoft/playwright-mcp:
+# npx fetches and caches the package, so npx on PATH is a hard requirement
+PLAYWRIGHT_MCP_ARGS = ["@playwright/mcp@latest"]
 
 # --- colors -----------------------------------------------------------------
 
@@ -940,6 +943,41 @@ def setting_claude_fff_mcp_absent(state: State) -> None:
         info("claude: restart running claude sessions to unload fff")
 
 
+def setting_codex_playwright_mcp(state: State) -> None:
+    """Register the Playwright MCP server with Codex as `npx @playwright/mcp@latest`.
+
+    Plain `npx` is resolved on PATH, so it survives Nix rebuilds; on Windows
+    codex finds `npx.cmd` itself. No `startup_timeout_sec`: the codex default
+    of 30 seconds covers the first run, which downloads the package.
+    """
+    header("codex: playwright MCP server")
+    ensure_entry(
+        state,
+        CODEX_CONFIG,
+        ["mcp_servers", "playwright"],
+        {"command": "npx", "args": PLAYWRIGHT_MCP_ARGS},
+        "codex",
+    )
+
+
+def setting_claude_playwright_mcp(state: State) -> None:
+    """Register the Playwright MCP server with Claude Code at user scope.
+
+    The entry is what `claude mcp add -s user playwright -- npx @playwright/mcp@latest`
+    writes. On native Windows, `npx` is a `.cmd` script, so Claude Code starts it
+    through `cmd /c`.
+    """
+    header("claude: playwright MCP server")
+    command, args = ("cmd", ["/c", "npx", *PLAYWRIGHT_MCP_ARGS]) if WINDOWS else ("npx", PLAYWRIGHT_MCP_ARGS)
+    ensure_entry(
+        state,
+        CLAUDE_CONFIG,
+        ["mcpServers", "playwright"],
+        {"type": "stdio", "command": command, "args": args, "env": {}},
+        "claude",
+    )
+
+
 def setting_codex_model(state: State) -> None:
     header("codex: model")
     for key, value in {
@@ -1564,6 +1602,8 @@ SETTINGS: list[Callable[[State], None]] = [
     # setting_claude_fff_mcp,
     setting_codex_fff_mcp_absent,
     setting_claude_fff_mcp_absent,
+    setting_codex_playwright_mcp,
+    setting_claude_playwright_mcp,
     setting_gateway,
     setting_claude_plugins,
     setting_claude_agents_md,
@@ -1586,6 +1626,12 @@ def main(argv: list[str] | None = None) -> int:
         help="report what would change without writing any file",
     )
     args = parser.parse_args(argv)
+
+    # the Playwright MCP server runs through npx, so without it nothing is applied
+    if shutil.which("npx") is None:
+        fail("npx not found on PATH; install Node.js, which provides npx, then run again")
+        fail("no settings applied, no file changed")
+        return 1
 
     state = State(dry_run=args.dry_run)
     for setting in SETTINGS:
