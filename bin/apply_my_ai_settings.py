@@ -63,6 +63,8 @@ CLAUDE_PLUGINS = [
 CLAUDE_UNINSTALL_PLUGINS = ["fable-advisor@fable-advisor"]
 CLAUDE_AUTO_COMPACT_WINDOW = 400000
 CODEX_AUTO_COMPACT_TOKEN_LIMIT = 400000
+# the max_context_window of gpt-6.3-astra; codex caps the limit above at 90% of the window
+CODEX_MODEL_CONTEXT_WINDOW = 872000
 # 100 years; not 0: older Claude Code turned off transcripts with it, current versions reject it
 CLAUDE_CLEANUP_PERIOD_DAYS = 36500
 WINDOWS = os.name == "nt"
@@ -1036,19 +1038,21 @@ def setting_codex_autocompact(state: State) -> None:
     The top-level model_auto_compact_token_limit in ~/.codex/config.toml is the
     user value. A selected ~/.codex/<name>.config.toml profile, a trusted
     project's .codex/config.toml, and `-c` flags beat it. With the default
-    scope, total, codex also caps the limit at 90% of the model context window,
-    so a small model_context_window lowers it. A legacy [profiles.<name>] table cannot set it: codex ignores the
-    key there. Overrides found in these files are reported, not removed.
+    scope, total, codex also caps the limit at 90% of the model context window.
+    So the step also sets the top-level model_context_window to
+    CODEX_MODEL_CONTEXT_WINDOW, the largest window of gpt-6.3-astra (codex
+    clamps it to the model's max_context_window); a profile with a smaller
+    model_context_window lowers the cap again. A legacy [profiles.<name>] table
+    cannot set the limit: codex ignores the key there. Overrides found in these
+    files are reported, not removed.
     """
     header("codex: auto-compact limit")
-    if not ensure_entry(
-        state,
-        CODEX_CONFIG,
-        ["model_auto_compact_token_limit"],
-        CODEX_AUTO_COMPACT_TOKEN_LIMIT,
-        "codex",
-    ):
-        return
+    for key, value in {
+        "model_auto_compact_token_limit": CODEX_AUTO_COMPACT_TOKEN_LIMIT,
+        "model_context_window": CODEX_MODEL_CONTEXT_WINDOW,
+    }.items():
+        if not ensure_entry(state, CODEX_CONFIG, [key], value, "codex"):
+            return
     profiles = sorted(path for path in CODEX_CONFIG.parent.glob("*.config.toml") if path != CODEX_CONFIG)
     # report only where an override is, never its value: config.toml holds a bearer token
     for path in [CODEX_CONFIG, *profiles]:
@@ -1062,8 +1066,9 @@ def setting_codex_autocompact(state: State) -> None:
         total_scope = doc.get("model_auto_compact_token_limit_scope", "total") == "total"
         if not total_scope:
             state.warn(f"codex: model_auto_compact_token_limit_scope in {path} changes what counts against it")
-        # only the total scope caps the limit at 90% of the window
-        window = doc.get("model_context_window")
+        # only the total scope caps the limit at 90% of the window; the step sets
+        # the window in config.toml itself (a dry run leaves the old value there)
+        window = doc.get("model_context_window") if path != CODEX_CONFIG else None
         if total_scope and window is not None and not (type(window) is int and window * 9 // 10 >= CODEX_AUTO_COMPACT_TOKEN_LIMIT):
             state.warn(f"codex: model_context_window in {path} caps it at 90% of that window")
         legacy = doc.get("profiles") if path == CODEX_CONFIG else None
