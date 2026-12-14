@@ -1282,23 +1282,44 @@ class CodexAutoCompactTests(unittest.TestCase):
         doc = self.doc()
         self.assertEqual(doc["model_auto_compact_token_limit"], 400000)
         self.assertIs(type(doc.unwrap()["model_auto_compact_token_limit"]), int)
+        self.assertEqual(doc["model_context_window"], 872000)
+        self.assertIs(type(doc.unwrap()["model_context_window"]), int)
         self.assertEqual(doc["model_providers"]["aivac"]["experimental_bearer_token"], "test-secret-token")
-        # a top-level key, not one inside the provider table
+        # top-level keys, not ones inside the provider table
         self.assertNotIn("model_auto_compact_token_limit", doc["model_providers"]["aivac"])
+        self.assertNotIn("model_context_window", doc["model_providers"]["aivac"])
         self.chmod.assert_called_with(0o600)
         self.assertNotIn("test-secret-token", self.output.getvalue())
 
+    def test_window_constant_lifts_the_cap_above_the_limit(self):
+        self.assertGreaterEqual(app.CODEX_MODEL_CONTEXT_WINDOW * 9 // 10, app.CODEX_AUTO_COMPACT_TOKEN_LIMIT)
+
     def test_already_set_is_a_no_op(self):
-        self.files[app.CODEX_CONFIG] = "model_auto_compact_token_limit = 400000\n"
+        self.files[app.CODEX_CONFIG] = "model_auto_compact_token_limit = 400000\nmodel_context_window = 872000\n"
         self.assertEqual(self.apply().failures, 0)
         self.assertEqual(self.writes, [])
 
     def test_other_values_are_replaced(self):
         for value in ('"400000"', "200000", "400000.0", "true"):
             with self.subTest(value=value):
-                self.files[app.CODEX_CONFIG] = f"model_auto_compact_token_limit = {value}\n"
+                self.files[app.CODEX_CONFIG] = f"model_auto_compact_token_limit = {value}\nmodel_context_window = 872000\n"
                 self.assertEqual(self.apply().failures, 0)
-                self.assertEqual(self.files[app.CODEX_CONFIG], "model_auto_compact_token_limit = 400000\n")
+                self.assertEqual(
+                    self.files[app.CODEX_CONFIG],
+                    "model_auto_compact_token_limit = 400000\nmodel_context_window = 872000\n",
+                )
+
+    def test_stale_windows_are_replaced_without_a_warning(self):
+        for value in ("272000", '"872000"', "872000.0", "1000000"):
+            with self.subTest(value=value):
+                self.output = io.StringIO()
+                self.files[app.CODEX_CONFIG] = f"model_auto_compact_token_limit = 400000\nmodel_context_window = {value}\n"
+                state = self.apply()
+                self.assertEqual((state.failures, state.warnings), (0, 0))
+                self.assertEqual(
+                    self.files[app.CODEX_CONFIG],
+                    "model_auto_compact_token_limit = 400000\nmodel_context_window = 872000\n",
+                )
 
     def test_missing_config_fails_without_creating_it(self):
         self.files.pop(app.CODEX_CONFIG)
@@ -1311,6 +1332,15 @@ class CodexAutoCompactTests(unittest.TestCase):
         self.assertEqual(self.apply(dry_run=True).failures, 0)
         self.assertEqual(self.writes, [])
         self.assertEqual(self.files[app.CODEX_CONFIG], self.config)
+        output = self.output.getvalue()
+        self.assertIn("set model_auto_compact_token_limit in", output)
+        self.assertIn("set model_context_window in", output)
+
+    def test_dry_run_does_not_warn_about_the_window_it_would_replace(self):
+        self.files[app.CODEX_CONFIG] = "model_auto_compact_token_limit = 400000\nmodel_context_window = 272000\n"
+        state = self.apply(dry_run=True)
+        self.assertEqual((state.failures, state.warnings), (0, 0))
+        self.assertEqual(self.writes, [])
 
     def test_malformed_config_is_preserved(self):
         self.files[app.CODEX_CONFIG] = "model_auto_compact_token_limit = \n"
@@ -1320,7 +1350,7 @@ class CodexAutoCompactTests(unittest.TestCase):
     def test_overrides_are_reported_without_values_and_kept(self):
         work = app.CODEX_CONFIG.parent / "work.config.toml"
         self.files[app.CODEX_CONFIG] = (
-            "model_auto_compact_token_limit = 400000\n"
+            "model_auto_compact_token_limit = 400000\nmodel_context_window = 872000\n"
             'model_auto_compact_token_limit_scope = "body_after_prefix"\n'
             "[profiles.fast]\nmodel_auto_compact_token_limit = 123456\n"
             "[profiles.plain]\nmodel = \"other\"\n"
@@ -1340,37 +1370,36 @@ class CodexAutoCompactTests(unittest.TestCase):
 
     def test_harmless_neighbors_are_not_reported(self):
         work = app.CODEX_CONFIG.parent / "work.config.toml"
-        self.files[app.CODEX_CONFIG] = (
-            'model_auto_compact_token_limit_scope = "total"\nmodel_context_window = 500000\n'
-        )
-        self.files[work] = 'model = "gpt-6.3-astra"\n'
+        self.files[app.CODEX_CONFIG] = 'model_auto_compact_token_limit_scope = "total"\n'
+        self.files[work] = 'model = "gpt-6.3-astra"\nmodel_context_window = 500000\n'
         state = self.apply()
         self.assertEqual((state.failures, state.warnings), (0, 0))
 
-    def test_small_or_odd_context_windows_are_reported(self):
+    def test_small_or_odd_profile_context_windows_are_reported(self):
+        work = app.CODEX_CONFIG.parent / "work.config.toml"
         for value in ("444444", '"500000"', "500000.0"):
             with self.subTest(value=value):
                 self.output = io.StringIO()
-                self.files[app.CODEX_CONFIG] = f"model_context_window = {value}\n"
+                self.files[work] = f"model_context_window = {value}\n"
                 self.assertEqual(self.apply().warnings, 1)
-                self.assertIn("model_context_window in", self.output.getvalue())
-        self.files[app.CODEX_CONFIG] = "model_context_window = 444445\n"
+                self.assertIn(f"model_context_window in {work} caps it", self.output.getvalue())
+        self.files[work] = "model_context_window = 444445\n"
         self.assertEqual(self.apply().warnings, 0)
 
-    def test_small_window_with_total_scope_is_reported(self):
-        self.files[app.CODEX_CONFIG] = 'model_auto_compact_token_limit_scope = "total"\nmodel_context_window = 272000\n'
+    def test_small_profile_window_with_total_scope_is_reported(self):
+        work = app.CODEX_CONFIG.parent / "work.config.toml"
+        self.files[work] = 'model_auto_compact_token_limit_scope = "total"\nmodel_context_window = 272000\n'
         self.assertEqual(self.apply().warnings, 1)
-        self.assertIn("model_context_window in", self.output.getvalue())
+        self.assertIn(f"model_context_window in {work} caps it", self.output.getvalue())
 
     def test_body_after_prefix_scope_has_no_window_cap(self):
         # this scope skips the 90% cap; only the scope itself is reported
-        self.files[app.CODEX_CONFIG] = (
-            'model_auto_compact_token_limit_scope = "body_after_prefix"\nmodel_context_window = 272000\n'
-        )
+        work = app.CODEX_CONFIG.parent / "work.config.toml"
+        self.files[work] = 'model_auto_compact_token_limit_scope = "body_after_prefix"\nmodel_context_window = 272000\n'
         self.assertEqual(self.apply().warnings, 1)
         output = self.output.getvalue()
-        self.assertIn("model_auto_compact_token_limit_scope in", output)
-        self.assertNotIn("model_context_window", output)
+        self.assertIn(f"model_auto_compact_token_limit_scope in {work}", output)
+        self.assertNotIn("caps it", output)
 
     def test_unreadable_profile_is_reported(self):
         work = app.CODEX_CONFIG.parent / "work.config.toml"
