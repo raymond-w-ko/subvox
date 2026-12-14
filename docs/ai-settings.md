@@ -26,7 +26,7 @@ Preview and apply from the repository root:
 ./bin/apply_my_ai_settings.py
 ```
 
-The Codex model step writes `model = "gpt-6.1-sol"` and
+The Codex model step writes `model = "gpt-6.3-astra"` and
 `model_reasoning_effort = "high"` to `~/.codex/config.toml`, preserving unrelated
 settings. The config file must already exist.
 
@@ -44,10 +44,11 @@ compaction carries forward.
 With the `total` scope, Codex caps the limit at 90% of the model context window.
 The `body_after_prefix` scope has no such cap. It applies the limit to the
 tokens after the prefix, and the usable context window stays a separate hard
-limit. The bundled catalog of
-codex 0.173.0 gives `gpt-6.1-sol` a window of 500000 tokens, so the cap is 450000
-and `400000` applies. A `model_context_window` below 444445 lowers the cap, and a
-model with a smaller window (such as the 272000-token `gpt-6-sol`) does too.
+limit. The model catalog of
+codex 0.177.3 gives `gpt-6.3-astra` a window of 272000 tokens (maximum 872000),
+so the cap is 244800 and `400000` does not apply unless `model_context_window`
+is raised. A `model_context_window` of at least 444445 lifts the cap above
+`400000`; a value below that lowers it.
 These settings beat the value in `config.toml`: a selected profile file
 `~/.codex/<name>.config.toml` (`codex --profile <name>`), a trusted project's
 `.codex/config.toml`, and `-c model_auto_compact_token_limit=...` flags. No

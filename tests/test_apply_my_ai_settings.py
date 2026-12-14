@@ -151,7 +151,7 @@ class GatewayTests(unittest.TestCase):
             app.setting_codex_model(state)
         self.assertEqual(state.failures, 0)
         config = tomlkit.parse(self.files[app.CODEX_CONFIG])
-        self.assertEqual(config["model"], "gpt-6.1-sol")
+        self.assertEqual(config["model"], "gpt-6.3-astra")
         self.assertEqual(config["model_reasoning_effort"], "high")
         self.assertEqual(config["model_providers"], before["model_providers"])
         self.assertNotIn("test-old-codex-key", self.output.getvalue())
@@ -1236,7 +1236,7 @@ class ClaudeCleanupPeriodTests(unittest.TestCase):
 
 class CodexAutoCompactTests(unittest.TestCase):
     config = (
-        '# keep comment\nmodel = "gpt-6.1-sol"\n\n'
+        '# keep comment\nmodel = "gpt-6.3-astra"\n\n'
         '[model_providers.aivac]\nexperimental_bearer_token = "test-secret-token"\n'
     )
 
@@ -1278,7 +1278,7 @@ class CodexAutoCompactTests(unittest.TestCase):
         state = self.apply()
         self.assertEqual((state.failures, state.warnings), (0, 0))
         text = self.files[app.CODEX_CONFIG]
-        self.assertTrue(text.startswith('# keep comment\nmodel = "gpt-6.1-sol"\n'))
+        self.assertTrue(text.startswith('# keep comment\nmodel = "gpt-6.3-astra"\n'))
         doc = self.doc()
         self.assertEqual(doc["model_auto_compact_token_limit"], 400000)
         self.assertIs(type(doc.unwrap()["model_auto_compact_token_limit"]), int)
@@ -1343,7 +1343,7 @@ class CodexAutoCompactTests(unittest.TestCase):
         self.files[app.CODEX_CONFIG] = (
             'model_auto_compact_token_limit_scope = "total"\nmodel_context_window = 500000\n'
         )
-        self.files[work] = 'model = "gpt-6.1-sol"\n'
+        self.files[work] = 'model = "gpt-6.3-astra"\n'
         state = self.apply()
         self.assertEqual((state.failures, state.warnings), (0, 0))
 
