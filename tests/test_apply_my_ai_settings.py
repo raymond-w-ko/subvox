@@ -1571,8 +1571,9 @@ class PlaywrightMcpTests(unittest.TestCase):
         "numStartups": 7,
         "mcpServers": {"other": {"command": "/other", "env": {"OTHER_TOKEN": "test-claude-mcp-secret"}}},
     }
-    codex_entry = {"command": "npx", "args": ["@playwright/mcp@latest"]}
-    claude_entry = {"type": "stdio", "command": "npx", "args": ["@playwright/mcp@latest"], "env": {}}
+    args = ["@playwright/mcp@latest", "--isolated", "--headless"]
+    codex_entry = {"command": "npx", "args": args}
+    claude_entry = {"type": "stdio", "command": "npx", "args": args, "env": {}}
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -1583,6 +1584,11 @@ class PlaywrightMcpTests(unittest.TestCase):
         patch.object(app, "CODEX_CONFIG", self.codex_path).start()
         patch.object(app, "CLAUDE_CONFIG", self.claude_path).start()
         patch.object(app, "WINDOWS", False).start()
+        # a plain Linux host by default, also when the tests run on NixOS
+        self.nixos = Path(tmp.name) / "NIXOS"
+        self.system_bin = Path(tmp.name) / "sw" / "bin"
+        patch.object(app, "NIXOS_MARKER", self.nixos).start()
+        patch.object(app, "NIXOS_SYSTEM_BIN", self.system_bin).start()
         self.codex_path.write_text(self.codex)
         self.claude_path.write_text(json.dumps(self.claude, indent=2) + "\n")
         self.output = io.StringIO()
@@ -1593,6 +1599,20 @@ class PlaywrightMcpTests(unittest.TestCase):
             app.setting_codex_playwright_mcp(state)
             app.setting_claude_playwright_mcp(state)
         return state
+
+    def make_nixos(self, *browsers):
+        self.nixos.touch()
+        self.system_bin.mkdir(parents=True)
+        for name in browsers:
+            (self.system_bin / name).touch()
+
+    def written_args(self):
+        codex = tomlkit.parse(self.codex_path.read_text())["mcp_servers"]["playwright"].unwrap()
+        claude = json.loads(self.claude_path.read_text())["mcpServers"]["playwright"]
+        self.assertEqual(codex["command"], "npx")
+        self.assertEqual(claude["command"], "npx")
+        self.assertEqual(codex["args"], claude["args"])
+        return codex["args"]
 
     def snapshot(self):
         return {path: (path.read_text(), path.stat().st_mtime_ns) for path in (self.codex_path, self.claude_path)}
@@ -1607,7 +1627,9 @@ class PlaywrightMcpTests(unittest.TestCase):
         text = self.codex_path.read_text()
         codex = tomlkit.parse(text)
         self.assertEqual(codex["mcp_servers"]["playwright"].unwrap(), self.codex_entry)
-        self.assertIn('[mcp_servers.playwright]\ncommand = "npx"\nargs = ["@playwright/mcp@latest"]\n', text)
+        self.assertIn(
+            '[mcp_servers.playwright]\ncommand = "npx"\n'
+            'args = ["@playwright/mcp@latest", "--isolated", "--headless"]\n', text)
         self.assertEqual(codex["model"], "keep-model")
         self.assertEqual(codex["model_providers"]["aivac"]["experimental_bearer_token"], "test-codex-key")
         self.assertIn("# keep comment", text)
@@ -1628,11 +1650,39 @@ class PlaywrightMcpTests(unittest.TestCase):
         self.assertEqual(tomlkit.parse(self.codex_path.read_text())["mcp_servers"]["playwright"].unwrap(), self.codex_entry)
         self.assertEqual(json.loads(self.claude_path.read_text())["mcpServers"]["playwright"], self.claude_entry)
 
+    def test_linux_args(self):
+        state = self.apply()
+        self.assertEqual((state.failures, state.warnings), (0, 0))
+        self.assertEqual(self.written_args(), self.args)
+
+    def test_nixos_uses_system_chromium(self):
+        self.make_nixos("chromium", "google-chrome-stable")
+        state = self.apply()
+        self.assertEqual((state.failures, state.warnings), (0, 0))
+        self.assertEqual(self.written_args(), [*self.args, "--executable-path", str(self.system_bin / "chromium")])
+
+    def test_nixos_without_chromium_falls_back_to_chrome(self):
+        self.make_nixos("google-chrome-stable")
+        state = self.apply()
+        self.assertEqual((state.failures, state.warnings), (0, 1))
+        self.assertEqual(
+            self.written_args(), [*self.args, "--executable-path", str(self.system_bin / "google-chrome-stable")])
+        self.assertIn(f"{self.system_bin / 'chromium'} not found", self.output.getvalue())
+
+    def test_nixos_without_a_browser_leaves_the_flag_out(self):
+        self.make_nixos()
+        state = self.apply()
+        self.assertEqual((state.failures, state.warnings), (0, 1))
+        self.assertEqual(self.written_args(), self.args)
+        self.assertIn("no --executable-path", self.output.getvalue())
+
     def test_windows_claude_runs_npx_through_cmd(self):
+        # Windows never counts as NixOS, even with a marker file
+        self.make_nixos("chromium")
         with patch.object(app, "WINDOWS", True):
             self.assertEqual(self.apply().failures, 0)
         self.assertEqual(json.loads(self.claude_path.read_text())["mcpServers"]["playwright"], {
-            "type": "stdio", "command": "cmd", "args": ["/c", "npx", "@playwright/mcp@latest"], "env": {},
+            "type": "stdio", "command": "cmd", "args": ["/c", "npx", *self.args], "env": {},
         })
         self.assertEqual(tomlkit.parse(self.codex_path.read_text())["mcp_servers"]["playwright"].unwrap(), self.codex_entry)
 
@@ -1678,9 +1728,71 @@ class PlaywrightMcpTests(unittest.TestCase):
     def test_steps_run_after_fff_removal(self):
         index = app.SETTINGS.index(app.setting_claude_fff_mcp_absent)
         self.assertEqual(
-            app.SETTINGS[index + 1:index + 3],
-            [app.setting_codex_playwright_mcp, app.setting_claude_playwright_mcp],
+            app.SETTINGS[index + 1:index + 4],
+            [
+                app.setting_codex_playwright_chrome_absent,
+                app.setting_codex_playwright_mcp,
+                app.setting_claude_playwright_mcp,
+            ],
         )
+
+
+class PlaywrightChromeRemovalTests(unittest.TestCase):
+    chrome = (
+        '[mcp_servers.playwright_chrome]\ncommand = "pnpm"\n'
+        'args = ["dlx", "@playwright/mcp@0.0.80", "--headless", "--isolated", '
+        '"--executable-path", "/run/current-system/sw/bin/chromium", "--viewport-size", "1280x900"]\n'
+        'enabled = false\n\n'
+    )
+    head = '# keep comment\nmodel = "keep-model"\n\n'
+    tail = (
+        '[mcp_servers.playwright]\ncommand = "npx"\nargs = ["@playwright/mcp@latest"]\n\n'
+        '[model_providers.aivac]\nexperimental_bearer_token = "test-codex-key"\n'
+    )
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.addCleanup(patch.stopall)
+        self.codex_path = Path(tmp.name) / "config.toml"
+        patch.object(app, "CODEX_CONFIG", self.codex_path).start()
+        self.codex_path.write_text(self.head + self.chrome + self.tail)
+        self.output = io.StringIO()
+
+    def apply(self, dry_run=False):
+        state = app.State(dry_run)
+        with redirect_stdout(self.output):
+            app.setting_codex_playwright_chrome_absent(state)
+        return state
+
+    def snapshot(self):
+        return self.codex_path.read_text(), self.codex_path.stat().st_mtime_ns
+
+    def test_removes_only_playwright_chrome(self):
+        self.assertEqual(self.apply().failures, 0)
+        self.assertEqual(self.codex_path.read_text(), self.head + self.tail)
+        self.assertNotIn("test-codex-key", self.output.getvalue())
+        self.assertIn("restart running codex sessions to unload playwright_chrome", self.output.getvalue())
+
+    def test_absent_is_a_no_op(self):
+        self.codex_path.write_text(self.head + self.tail)
+        before = self.snapshot()
+        self.assertEqual(self.apply().failures, 0)
+        self.assertEqual(before, self.snapshot())
+        self.assertIn("mcp_servers.playwright_chrome already absent", self.output.getvalue())
+        self.assertNotIn("restart", self.output.getvalue())
+
+    def test_missing_config_is_not_a_failure(self):
+        self.codex_path.unlink()
+        self.assertEqual(self.apply().failures, 0)
+        self.assertFalse(self.codex_path.exists())
+
+    def test_dry_run_writes_nothing(self):
+        before = self.snapshot()
+        self.assertEqual(self.apply(dry_run=True).failures, 0)
+        self.assertEqual(before, self.snapshot())
+        self.assertIn("remove mcp_servers.playwright_chrome", self.output.getvalue())
+        self.assertNotIn("restart", self.output.getvalue())
 
 
 class WorkingBashTests(unittest.TestCase):

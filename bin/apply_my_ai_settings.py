@@ -89,8 +89,16 @@ FFF_MCP_DIR = HOME / ".local" / "bin" if WINDOWS else HOME / "bin"
 FFF_MCP_BIN = FFF_MCP_DIR / FFF_MCP_NAME
 FFF_MCP_ENV = {"FFF_MCP_IDLE_TIMEOUT_SECS": "0"}
 # the self-contained one-line command from the README of microsoft/playwright-mcp:
-# npx fetches and caches the package, so npx on PATH is a hard requirement
-PLAYWRIGHT_MCP_ARGS = ["@playwright/mcp@latest"]
+# npx fetches and caches the package, so npx on PATH is a hard requirement.
+# --isolated keeps the browser profile in memory, so sessions do not share or
+# lock a profile on disk; --headless opens no window
+PLAYWRIGHT_MCP_ARGS = ["@playwright/mcp@latest", "--isolated", "--headless"]
+# NixOS has no /opt/google/chrome/chrome, the default `chrome` channel, and the
+# browsers that Playwright downloads usually do not run there, so use the
+# system browser; the /run/current-system path survives Nix rebuilds
+NIXOS_MARKER = Path("/etc/NIXOS")
+NIXOS_SYSTEM_BIN = Path("/run/current-system/sw/bin")
+NIXOS_BROWSERS = ["chromium", "google-chrome-stable"]
 
 # --- colors -----------------------------------------------------------------
 
@@ -162,6 +170,8 @@ class State:
         self.warnings = 0
         # set by setting_fff_mcp_binary, consumed by the MCP config settings
         self.fff_mcp_bin: Path | None = None
+        # computed once by playwright_mcp_args, shared by the codex and claude steps
+        self.playwright_mcp_args: list[str] | None = None
 
     def warn(self, msg: str) -> None:
         self.warnings += 1
@@ -943,8 +953,40 @@ def setting_claude_fff_mcp_absent(state: State) -> None:
         info("claude: restart running claude sessions to unload fff")
 
 
+def playwright_mcp_args(state: State) -> list[str]:
+    """The npx arguments of the Playwright MCP server, the same for Codex and Claude.
+
+    On NixOS, `--executable-path` points at the first browser of
+    NIXOS_BROWSERS in the system profile. If none is there, it warns and
+    leaves the flag out, so the server falls back to its default browser.
+    """
+    if state.playwright_mcp_args is None:
+        args = list(PLAYWRIGHT_MCP_ARGS)
+        if not WINDOWS and NIXOS_MARKER.exists():
+            browsers = [NIXOS_SYSTEM_BIN / name for name in NIXOS_BROWSERS]
+            found = next((path for path in browsers if path.exists()), None)
+            if found is None:
+                state.warn(
+                    f"playwright: NixOS, but no browser at {' or '.join(map(str, browsers))}; "
+                    "no --executable-path, so the server looks for its default browser"
+                )
+            else:
+                if found != browsers[0]:
+                    state.warn(f"playwright: {browsers[0]} not found, using {found}")
+                args += ["--executable-path", str(found)]
+        state.playwright_mcp_args = args
+    return list(state.playwright_mcp_args)
+
+
+def setting_codex_playwright_chrome_absent(state: State) -> None:
+    """Remove `[mcp_servers.playwright_chrome]`, a hand-made duplicate of the playwright entry."""
+    header("codex: remove playwright_chrome MCP server")
+    if ensure_absent(state, CODEX_CONFIG, ["mcp_servers", "playwright_chrome"], "codex") and not state.dry_run:
+        info("codex: restart running codex sessions to unload playwright_chrome")
+
+
 def setting_codex_playwright_mcp(state: State) -> None:
-    """Register the Playwright MCP server with Codex as `npx @playwright/mcp@latest`.
+    """Register the Playwright MCP server with Codex as `npx @playwright/mcp@latest ...`.
 
     Plain `npx` is resolved on PATH, so it survives Nix rebuilds; on Windows
     codex finds `npx.cmd` itself. No `startup_timeout_sec`: the codex default
@@ -955,7 +997,7 @@ def setting_codex_playwright_mcp(state: State) -> None:
         state,
         CODEX_CONFIG,
         ["mcp_servers", "playwright"],
-        {"command": "npx", "args": PLAYWRIGHT_MCP_ARGS},
+        {"command": "npx", "args": playwright_mcp_args(state)},
         "codex",
     )
 
@@ -963,12 +1005,13 @@ def setting_codex_playwright_mcp(state: State) -> None:
 def setting_claude_playwright_mcp(state: State) -> None:
     """Register the Playwright MCP server with Claude Code at user scope.
 
-    The entry is what `claude mcp add -s user playwright -- npx @playwright/mcp@latest`
+    The entry is what `claude mcp add -s user playwright -- npx @playwright/mcp@latest ...`
     writes. On native Windows, `npx` is a `.cmd` script, so Claude Code starts it
     through `cmd /c`.
     """
     header("claude: playwright MCP server")
-    command, args = ("cmd", ["/c", "npx", *PLAYWRIGHT_MCP_ARGS]) if WINDOWS else ("npx", PLAYWRIGHT_MCP_ARGS)
+    npx_args = playwright_mcp_args(state)
+    command, args = ("cmd", ["/c", "npx", *npx_args]) if WINDOWS else ("npx", npx_args)
     ensure_entry(
         state,
         CLAUDE_CONFIG,
@@ -1602,6 +1645,7 @@ SETTINGS: list[Callable[[State], None]] = [
     # setting_claude_fff_mcp,
     setting_codex_fff_mcp_absent,
     setting_claude_fff_mcp_absent,
+    setting_codex_playwright_chrome_absent,
     setting_codex_playwright_mcp,
     setting_claude_playwright_mcp,
     setting_gateway,
