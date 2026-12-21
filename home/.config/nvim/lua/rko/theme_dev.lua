@@ -192,6 +192,9 @@ function M.audit()
   if vim.o.termguicolors then
     add("error", "-", "'termguicolors' is on, so the ANSI colors are not used")
   end
+  if theme.PALETTE ~= "rex" and theme.PALETTE ~= "dark-to-light" then
+    add("error", "-", ("M.PALETTE is %q, not \"rex\" or \"dark-to-light\""):format(tostring(theme.PALETTE)))
+  end
 
   local all = api.nvim_get_hl(0, {})
   local owned = theme.groups()
@@ -326,7 +329,11 @@ local function render_preview()
 
   local findings = M.audit()
   local n = count(findings)
-  local title = line(("rko theme   background=%s   termguicolors=%s"):format(vim.o.background, vim.o.termguicolors))
+  local title = line(("rko theme   background=%s   palette=%s   termguicolors=%s"):format(
+    vim.o.background,
+    require("rko.theme").PALETTE,
+    vim.o.termguicolors
+  ))
   mark(title, 0, #lines[title + 1], "Title")
   line("r reload   b toggle background   a full audit   gd go to definition   q close")
   line(("Audit: %d errors, %d warnings, %d info"):format(n.error, n.warn, n.info))

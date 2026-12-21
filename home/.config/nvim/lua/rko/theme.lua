@@ -8,16 +8,18 @@
 -- 0, 7 and 15 are not used. Many themes make one of them equal to the
 -- terminal background (gruvbox-light: 0 is the bg, 15 is the darkest text).
 --
--- Indexes 16-255 assume a terminal that generates them from the theme
--- (Ghostty palette-generate, the dullahan client default): 232-255 is a ramp
--- between the theme bg and fg, and 16-231 is a cube that mixes bg, fg and
--- hues 1-6. With the stock xterm palette they are still usable greys and tints.
+-- Indexes 16-255 assume a terminal that generates them from the theme with
+-- Ghostty's generator (src/terminal/color.zig generate256Color): 232-255 is a
+-- ramp between the theme bg and fg, and 16-231 is a cube that mixes bg, fg
+-- and hues 1-6. M.PALETTE below says which way the terminal orients them.
+-- With the stock xterm palette they are still usable greys and tints.
 --
 -- Group spec: { fg = n, bg = n, bold = true } or { link = "Group" }.
 -- Only bold is allowed. The groups here also replace plugin groups of the
 -- same name. M.load() strips every other attribute (italic, underline,
 -- reverse, ...) from all other groups and maps their colors above 15 to the
--- hue 1-14 that is nearest.
+-- hue 1-14 that is nearest, except for the groups that it derives from a
+-- theme group (DERIVED_BG_AS_FG).
 --
 -- Dev tools: :ThemeDev, :ThemePreview, :ThemeAudit, :ThemeReload
 -- (see lua/rko/theme_dev.lua).
@@ -47,26 +49,48 @@ M.ALLOWED_ATTRS = { bold = true, nocombine = true }
 -- (lua/lualine/themes/rko.lua), so M.load() leaves them alone.
 local OWNED_PREFIXES = { "lualine_", "ThemeDev" }
 
+-- Groups that a plugin derives from another group, and that M.load() sets
+-- again from that group, so they follow the theme instead of the sanitize.
+-- render-markdown draws code borders with "RenderMarkdown_<group>_bg_as_fg":
+-- the fg is the bg of <group> (RenderMarkdownCode -> ColorColumn, a grey).
+local DERIVED_BG_AS_FG = "^RenderMarkdown_(.+)_bg_as_fg$"
+
 -- Colors that can be equal to the terminal background in some themes.
 M.UNRELIABLE = { [0] = true, [7] = true, [15] = true }
 
-local function light()
-  return vim.o.background == "light"
+-- How the terminal orients the generated palette 16-255. A static setting,
+-- with no terminal query, so the colors are the same on every start.
+--   "rex"            Rex with "Use extended theme palette" on. Rex calls
+--                    libghostty's ghostty_color_palette_generate with
+--                    harmonious = true, so the palette runs from the theme
+--                    bg to the theme fg in light and dark themes: 16 is the
+--                    bg, 231 the fg, 232-255 the ramp bg -> fg.
+--   "dark-to-light"  Ghostty palette-generate without palette-harmonious,
+--                    and the dullahan client default (harmonious = false).
+--                    The palette always runs dark to light: a light theme
+--                    swaps bg and fg, so 16 is the fg and 231 the bg.
+M.PALETTE = "rex"
+
+-- True when the bg end of the generated palette is at 231 (the cube) and
+-- 255 (the ramp) instead of at 16 and 232.
+local function bg_at_top()
+  return M.PALETTE == "dark-to-light" and vim.o.background == "light"
 end
 
 -- A grey k/25 of the way from the theme bg to the theme fg (k = 1..24).
--- The generated ramp always runs dark to light, so a light theme reads it
--- from the other end.
+-- The ramp 232-255 runs from the bg end of the palette to the other end.
 function M.grey(k)
-  return light() and 256 - k or 231 + k
+  return bg_at_top() and 256 - k or 231 + k
 end
 
 -- The theme bg mixed toward hue 1-6 (red, green, yellow, blue, magenta,
--- cyan) by k/5 (k = 1..5). The cube corner 16 is the darkest color and 231
--- the lightest, so the bg corner depends on 'background'.
+-- cyan) by k/5 (k = 1..5). The cube index is 16 + 36r + 6g + b. Corner
+-- (0,0,0) is the bg and (5,5,5) the fg; hue bit 1 is the r axis, bit 2 the
+-- g axis and bit 4 the b axis (red at (5,0,0), cyan at (0,5,5)). With the
+-- bg at the top, bg and fg trade corners, so the walk starts from 231.
 function M.tint(hue, k)
   local function axis(bit)
-    if light() then
+    if bg_at_top() then
       return bit == 1 and 5 or 5 - k
     end
     return bit * k
@@ -227,7 +251,7 @@ end
 -- Returns true when the theme sets the colors of group `name`. `groups` is
 -- the result of M.groups().
 function M.owns(name, groups)
-  if groups[name] then
+  if groups[name] or name:match(DERIVED_BG_AS_FG) then
     return true
   end
   for _, prefix in ipairs(OWNED_PREFIXES) do
@@ -338,6 +362,14 @@ function M.load()
   for name, hl in pairs(vim.api.nvim_get_hl(0, {})) do
     if not hl.link and not M.owns(name, groups) then
       M.sanitized[name] = sanitize_group(name, hl) or M.sanitized[name]
+    end
+  end
+  -- After the sanitize, so a plugin source group is already clean.
+  for name, hl in pairs(vim.api.nvim_get_hl(0, {})) do
+    local source = not hl.link and name:match(DERIVED_BG_AS_FG)
+    if source then
+      local src = vim.api.nvim_get_hl(0, { name = source, link = false })
+      vim.api.nvim_set_hl(0, name, { fg = src.bg, ctermfg = src.ctermbg })
     end
   end
   -- 'background' can change during startup, when OptionSet does not fire,
