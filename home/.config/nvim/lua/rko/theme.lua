@@ -18,7 +18,8 @@
 -- Only bold is allowed. The groups here also replace plugin groups of the
 -- same name. M.load() strips every other attribute (italic, underline,
 -- reverse, ...) from all other groups and maps their colors above 15 to the
--- hue 1-14 that is nearest.
+-- hue 1-14 that is nearest, except for the groups that it derives from a
+-- theme group (DERIVED_BG_AS_FG).
 --
 -- Dev tools: :ThemeDev, :ThemePreview, :ThemeAudit, :ThemeReload
 -- (see lua/rko/theme_dev.lua).
@@ -47,6 +48,12 @@ M.ALLOWED_ATTRS = { bold = true, nocombine = true }
 -- Group name prefixes that get their colors from this theme in another file
 -- (lua/lualine/themes/rko.lua), so M.load() leaves them alone.
 local OWNED_PREFIXES = { "lualine_", "ThemeDev" }
+
+-- Groups that a plugin derives from another group, and that M.load() sets
+-- again from that group, so they follow the theme instead of the sanitize.
+-- render-markdown draws code borders with "RenderMarkdown_<group>_bg_as_fg":
+-- the fg is the bg of <group> (RenderMarkdownCode -> ColorColumn, a grey).
+local DERIVED_BG_AS_FG = "^RenderMarkdown_(.+)_bg_as_fg$"
 
 -- Colors that can be equal to the terminal background in some themes.
 M.UNRELIABLE = { [0] = true, [7] = true, [15] = true }
@@ -244,7 +251,7 @@ end
 -- Returns true when the theme sets the colors of group `name`. `groups` is
 -- the result of M.groups().
 function M.owns(name, groups)
-  if groups[name] then
+  if groups[name] or name:match(DERIVED_BG_AS_FG) then
     return true
   end
   for _, prefix in ipairs(OWNED_PREFIXES) do
@@ -355,6 +362,14 @@ function M.load()
   for name, hl in pairs(vim.api.nvim_get_hl(0, {})) do
     if not hl.link and not M.owns(name, groups) then
       M.sanitized[name] = sanitize_group(name, hl) or M.sanitized[name]
+    end
+  end
+  -- After the sanitize, so a plugin source group is already clean.
+  for name, hl in pairs(vim.api.nvim_get_hl(0, {})) do
+    local source = not hl.link and name:match(DERIVED_BG_AS_FG)
+    if source then
+      local src = vim.api.nvim_get_hl(0, { name = source, link = false })
+      vim.api.nvim_set_hl(0, name, { fg = src.bg, ctermfg = src.ctermbg })
     end
   end
   -- 'background' can change during startup, when OptionSet does not fire,
