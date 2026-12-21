@@ -159,13 +159,15 @@ class RenderTests(unittest.TestCase):
 class LiveTests(unittest.TestCase):
     """Run the script in a pseudo-terminal, with or without a fake terminal."""
 
-    def run_in_pty(self, respond, timeout="0.5"):
+    def run_in_pty(self, respond, timeout="0.5", kill_signal=None):
         import pty
         import termios
 
         probe = (
             "import subprocess, sys, termios\n"
-            f"rc = subprocess.call([sys.executable, {str(SCRIPT)!r}, '--timeout', {timeout!r}])\n"
+            f"p = subprocess.Popen([sys.executable, {str(SCRIPT)!r}, '--timeout', {timeout!r}])\n"
+            "print('PID', p.pid, flush=True)\n"
+            "rc = p.wait()\n"
             "a = termios.tcgetattr(0)\n"
             "print('RESULT', rc, bool(a[3] & termios.ICANON), bool(a[3] & termios.ECHO))\n"
         )
@@ -177,7 +179,7 @@ class LiveTests(unittest.TestCase):
             finally:
                 os._exit(127)
         out = b""
-        answered = False
+        answered = killed = False
         start = time.monotonic()
         try:
             while time.monotonic() - start < 10:
@@ -194,6 +196,11 @@ class LiveTests(unittest.TestCase):
                 if respond and not answered and b"\x1b[c" in out:
                     os.write(master, fake_terminal_replies(out.decode()).encode())
                     answered = True
+                pid_match = re.search(rb"PID (\d+)", out)
+                if kill_signal and not killed and pid_match and b"\x1b[c" in out:
+                    # the query batch is out: the script is now waiting for replies
+                    os.kill(int(pid_match.group(1)), kill_signal)
+                    killed = True
         finally:
             os.close(master)
             _, status = os.waitpid(pid, 0)
@@ -223,6 +230,17 @@ class LiveTests(unittest.TestCase):
         self.assertIn(" 255 eeeeee", plain)
         self.assertLessEqual(len(lines), 40)
         self.assertLessEqual(max(len(line) for line in lines), 100)
+
+    def test_signal_during_query_restores_terminal(self):
+        import signal
+
+        for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT):
+            with self.subTest(signal=sig.name):
+                text, elapsed = self.run_in_pty(respond=False, timeout="5", kill_signal=sig)
+                self.assertLess(elapsed, 4, "should stop at the signal, not at the timeout")
+                # killed by the signal itself, with canonical mode and echo back on
+                self.assertIn(f"RESULT {-sig} True True", text)
+                self.assertNotIn("Traceback", text)
 
     def test_no_terminal_replies_times_out(self):
         text, elapsed = self.run_in_pty(respond=False, timeout="0.3")

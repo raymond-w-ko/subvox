@@ -28,6 +28,7 @@ import argparse
 import os
 import re
 import select
+import signal
 import sys
 import termios
 import time
@@ -169,6 +170,21 @@ def build_queries() -> str:
     return "".join(q)
 
 
+# Signals whose default action would kill the process past the finally block
+# that restores the terminal.
+QUERY_SIGNALS = (signal.SIGTERM, signal.SIGHUP, signal.SIGQUIT)
+
+
+class _Signaled(BaseException):
+    def __init__(self, signum: int):
+        super().__init__(signum)
+        self.signum = signum
+
+
+def _on_signal(signum, frame):
+    raise _Signaled(signum)
+
+
 def query_terminal(timeout: float, path: str = "/dev/tty") -> str:
     """Send all queries to the terminal and return its replies.
 
@@ -176,42 +192,62 @@ def query_terminal(timeout: float, path: str = "/dev/tty") -> str:
     its settings are always restored (pending input, such as late replies,
     is flushed then). Reading stops at the DA1 reply plus a short grace
     period for out-of-order replies, or at the timeout.
+
+    SIGTERM, SIGHUP and SIGQUIT (unless ignored) are caught while querying:
+    the terminal is restored, then the signal is sent again with the
+    previous handler back in place.
     """
+    buf = b""
+    signum = None
     fd = os.open(path, os.O_RDWR | os.O_NOCTTY)
     try:
         old = termios.tcgetattr(fd)
+        handlers = {}
         try:
-            new = termios.tcgetattr(fd)
-            new[3] &= ~(termios.ICANON | termios.ECHO)
-            new[6][termios.VMIN] = 0
-            new[6][termios.VTIME] = 0
-            termios.tcsetattr(fd, termios.TCSANOW, new)
+            try:
+                for s in QUERY_SIGNALS:
+                    if signal.getsignal(s) is not signal.SIG_IGN:
+                        handlers[s] = signal.signal(s, _on_signal)
+                new = termios.tcgetattr(fd)
+                new[3] &= ~(termios.ICANON | termios.ECHO)
+                new[6][termios.VMIN] = 0
+                new[6][termios.VTIME] = 0
+                termios.tcsetattr(fd, termios.TCSANOW, new)
 
-            out = build_queries().encode()
-            while out:
-                out = out[os.write(fd, out) :]
+                out = build_queries().encode()
+                while out:
+                    out = out[os.write(fd, out) :]
 
-            buf = b""
-            deadline = time.monotonic() + timeout
-            grace_end = None
-            while True:
-                now = time.monotonic()
-                end = deadline if grace_end is None else min(deadline, grace_end)
-                if now >= end:
-                    break
-                ready, _, _ = select.select([fd], [], [], end - now)
-                if not ready:
-                    continue
-                chunk = os.read(fd, 4096)
-                if not chunk:
-                    break
-                buf += chunk
-                if DA1_RE.search(buf.decode("utf-8", "replace")):
-                    grace_end = time.monotonic() + 0.05
+                deadline = time.monotonic() + timeout
+                grace_end = None
+                while True:
+                    now = time.monotonic()
+                    end = deadline if grace_end is None else min(deadline, grace_end)
+                    if now >= end:
+                        break
+                    ready, _, _ = select.select([fd], [], [], end - now)
+                    if not ready:
+                        continue
+                    chunk = os.read(fd, 4096)
+                    if not chunk:
+                        break
+                    buf += chunk
+                    if DA1_RE.search(buf.decode("utf-8", "replace")):
+                        grace_end = time.monotonic() + 0.05
+            except _Signaled as e:
+                signum = e.signum
         finally:
+            # No signal handler may interrupt the restore.
+            signal.pthread_sigmask(signal.SIG_BLOCK, handlers)
             termios.tcsetattr(fd, termios.TCSAFLUSH, old)
+            for s, h in handlers.items():
+                signal.signal(s, h)
+            signal.pthread_sigmask(signal.SIG_UNBLOCK, handlers)
     finally:
         os.close(fd)
+    if signum is not None:
+        os.kill(os.getpid(), signum)
+        sys.exit(128 + signum)  # the previous handler did not end the process
     return buf.decode("utf-8", "replace")
 
 
