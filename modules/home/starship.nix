@@ -77,7 +77,7 @@ let
   toHexByte =
     x:
     lib.fixedWidthString 2 "0" (lib.toLower (lib.toHexString (builtins.floor (255 * value * x + 0.5))));
-  hostColor = if hostName == null then "magenta" else "#${lib.concatMapStrings toHexByte shape}";
+  hostColor = if hostName == null then "purple" else "#${lib.concatMapStrings toHexByte shape}";
   # Each block is a colour drawn with inverted style: the colour becomes the
   # background and the terminal's own background becomes the text. Named
   # colours are the terminal's ANSI palette, so the prompt follows the theme.
@@ -94,8 +94,9 @@ in
       Hostname used to derive the first prompt block's colour at build time.
       Defaults to the system configuration's hostname. Set this explicitly
       for standalone Home Manager or systems without a declared hostname.
-      Null uses the terminal's ANSI magenta. Starship always displays the
-      runtime hostname; no extra command runs to compute its colour.
+      Null uses the terminal's ANSI purple (colour 5). Starship always
+      displays the runtime hostname; no extra command runs to compute its
+      colour.
     '';
   };
 
@@ -284,8 +285,8 @@ in
         success_symbol = "[❯](bold green)";
         error_symbol = "[❯](bold red)";
         vimcmd_symbol = "[❮](bold green)";
-        vimcmd_replace_one_symbol = "[❮](bold magenta)";
-        vimcmd_replace_symbol = "[❮](bold magenta)";
+        vimcmd_replace_one_symbol = "[❮](bold purple)";
+        vimcmd_replace_symbol = "[❮](bold purple)";
         vimcmd_visual_symbol = "[❮](bold yellow)";
       };
       cmd_duration = {
