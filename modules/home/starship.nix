@@ -6,54 +6,83 @@
 }:
 let
   hostName = config.subvox.starship.hostName;
-  # Hash only at Nix evaluation time. Map to HSV with 50% saturation and
-  # 95% value (RGB channels 121..242), so every hue supports dark text.
+  # Hash only at Nix evaluation time. Pick a hue from the hash, take the HSV
+  # colour with 60% saturation, and scale its value to a relative luminance
+  # of 0.19. Block text is the terminal's own background (inverted style),
+  # so this mid luminance keeps about 4:1 contrast on light themes and 3.7:1
+  # on dark themes, for every hue.
   hash = builtins.hashString "sha256" hostName;
   hue = lib.mod (lib.fromHexString (builtins.substring 0 8 hash)) 360;
   sector = builtins.div hue 60;
-  offset = lib.mod hue 60;
-  rising = 121 + builtins.div (121 * offset) 60;
-  falling = 242 - builtins.div (121 * offset) 60;
-  rgb = builtins.elemAt [
+  fraction = (lib.mod hue 60) / 60.0;
+  saturation = 0.6;
+  low = 1 - saturation;
+  rising = low + saturation * fraction;
+  falling = 1 - saturation * fraction;
+  shape = builtins.elemAt [
     [
-      242
+      1
       rising
-      121
+      low
     ]
     [
       falling
-      242
-      121
+      1
+      low
     ]
     [
-      121
-      242
+      low
+      1
       rising
     ]
     [
-      121
+      low
       falling
-      242
+      1
     ]
     [
       rising
-      121
-      242
+      low
+      1
     ]
     [
-      242
-      121
+      1
+      low
       falling
     ]
   ] sector;
-  hostColor =
-    if hostName == null then
-      "red"
+  # sRGB channel to linear light: cubic fit of the sRGB curve.
+  linear = x: x * (0.012522878 + x * (0.682171111 + x * 0.305306011));
+  luminance =
+    value:
+    let
+      channels = map (x: linear (value * x)) shape;
+    in
+    0.2126 * builtins.elemAt channels 0
+    + 0.7152 * builtins.elemAt channels 1
+    + 0.0722 * builtins.elemAt channels 2;
+  # Bisect for the value that gives the target luminance.
+  bisect =
+    steps: lower: upper:
+    let
+      middle = (lower + upper) / 2;
+    in
+    if steps == 0 then
+      middle
+    else if luminance middle < 0.19 then
+      bisect (steps - 1) middle upper
     else
-      "#${lib.concatMapStrings (channel: lib.toLower (lib.toHexString channel)) rgb}";
-  # Do not use palette.crust here: light palettes define it as a light colour.
-  hostForeground = if hostName == null then "crust" else "#171b24";
-  hostStyle = "bg:${hostColor} fg:${hostForeground}";
+      bisect (steps - 1) lower middle;
+  value = bisect 16 0.0 1.0;
+  toHexByte =
+    x:
+    lib.fixedWidthString 2 "0" (lib.toLower (lib.toHexString (builtins.floor (255 * value * x + 0.5))));
+  hostColor = if hostName == null then "magenta" else "#${lib.concatMapStrings toHexByte shape}";
+  # Each block is a colour drawn with inverted style: the colour becomes the
+  # background and the terminal's own background becomes the text. Named
+  # colours are the terminal's ANSI palette, so the prompt follows the theme.
+  block = color: "fg:${color} inverted";
+  hostStyle = block hostColor;
 in
 {
   options.subvox.starship.hostName = lib.mkOption {
@@ -65,7 +94,7 @@ in
       Hostname used to derive the first prompt block's colour at build time.
       Defaults to the system configuration's hostname. Set this explicitly
       for standalone Home Manager or systems without a declared hostname.
-      Null keeps the palette's red colour. Starship always displays the
+      Null uses the terminal's ANSI magenta. Starship always displays the
       runtime hostname; no extra command runs to compute its colour.
     '';
   };
@@ -74,17 +103,19 @@ in
     enable = true;
     enableFishIntegration = true;
     enableBashIntegration = true;
-    # Catppuccin Powerline: https://starship.rs/presets/catppuccin-powerline
+    # Based on Catppuccin Powerline: https://starship.rs/presets/catppuccin-powerline
+    # No palette is set, so red, green, ... are the terminal's ANSI colours.
+    # A separator  is drawn in the previous block's colour on the next one's.
     settings = {
       "$schema" = "https://starship.rs/config-schema.json";
       format = lib.concatStrings [
-        "[](${hostColor})"
+        "[](fg:${hostColor})"
         "$os"
         "$username"
         "$hostname"
-        "[](bg:peach fg:${hostColor})"
+        "[](fg:${hostColor} bg:red)"
         "$directory"
-        "[](bg:yellow fg:peach)"
+        "[](fg:red bg:yellow)"
         "$git_branch"
         "$git_status"
         "[](fg:yellow bg:green)"
@@ -98,17 +129,15 @@ in
         "$kotlin"
         "$haskell"
         "$python"
-        "[](fg:green bg:sapphire)"
+        "[](fg:green bg:cyan)"
         "$conda"
-        "[](fg:sapphire bg:lavender)"
+        "[](fg:cyan bg:blue)"
         "$time"
-        "[ ](fg:lavender)"
+        "[ ](fg:blue)"
         "$cmd_duration"
         "$line_break"
         "$character"
       ];
-      # Switch to any palette defined below: Catppuccin or Ayu.
-      palette = "ayu_mirage";
       os = {
         disabled = false;
         style = hostStyle;
@@ -150,7 +179,7 @@ in
         style = hostStyle;
       };
       directory = {
-        style = "bg:peach fg:crust";
+        style = block "red";
         format = "[ $path ]($style)";
         truncation_length = 3;
         truncation_symbol = "…/";
@@ -164,306 +193,107 @@ in
       };
       git_branch = {
         symbol = "";
-        style = "bg:yellow";
-        format = "[[ $symbol $branch ](fg:crust bg:yellow)]($style)";
+        style = block "yellow";
+        format = "[ $symbol $branch ]($style)";
       };
       git_status = {
-        style = "bg:yellow";
-        format = "[[($all_status$ahead_behind )](fg:crust bg:yellow)]($style)";
+        style = block "yellow";
+        format = "[($all_status$ahead_behind )]($style)";
       };
       nodejs = {
         symbol = "";
-        style = "bg:green";
-        format = "[[ $symbol( $version) ](fg:crust bg:green)]($style)";
+        style = block "green";
+        format = "[ $symbol( $version) ]($style)";
       };
       bun = {
         symbol = "";
-        style = "bg:green";
-        format = "[[ $symbol( $version) ](fg:crust bg:green)]($style)";
+        style = block "green";
+        format = "[ $symbol( $version) ]($style)";
       };
       c = {
         symbol = " ";
-        style = "bg:green";
-        format = "[[ $symbol( $version) ](fg:crust bg:green)]($style)";
+        style = block "green";
+        format = "[ $symbol( $version) ]($style)";
       };
       rust = {
         symbol = "";
-        style = "bg:green";
-        format = "[[ $symbol( $version) ](fg:crust bg:green)]($style)";
+        style = block "green";
+        format = "[ $symbol( $version) ]($style)";
       };
       golang = {
         symbol = "";
-        style = "bg:green";
-        format = "[[ $symbol( $version) ](fg:crust bg:green)]($style)";
+        style = block "green";
+        format = "[ $symbol( $version) ]($style)";
       };
       php = {
         symbol = "";
-        style = "bg:green";
-        format = "[[ $symbol( $version) ](fg:crust bg:green)]($style)";
+        style = block "green";
+        format = "[ $symbol( $version) ]($style)";
       };
       java = {
         symbol = " ";
-        style = "bg:green";
-        format = "[[ $symbol( $version) ](fg:crust bg:green)]($style)";
+        style = block "green";
+        format = "[ $symbol( $version) ]($style)";
       };
       jj_bookmark = {
         symbol = "";
-        style = "bg:yellow";
-        format = "[[ $symbol $bookmark(@$remote)$diverged( \\\\(+$overflow_count others\\\\)) ](fg:crust bg:yellow)]($style)";
+        style = block "yellow";
+        format = "[ $symbol $bookmark(@$remote)$diverged( \\\\(+$overflow_count others\\\\)) ]($style)";
       };
       jj_status = {
-        style = "bg:yellow";
-        format = "[[($all )](fg:crust bg:yellow)]($style)";
+        style = block "yellow";
+        format = "[($all )]($style)";
       };
       kotlin = {
         symbol = "";
-        style = "bg:green";
-        format = "[[ $symbol( $version) ](fg:crust bg:green)]($style)";
+        style = block "green";
+        format = "[ $symbol( $version) ]($style)";
       };
       haskell = {
         symbol = "";
-        style = "bg:green";
-        format = "[[ $symbol( $version) ](fg:crust bg:green)]($style)";
+        style = block "green";
+        format = "[ $symbol( $version) ]($style)";
       };
       python = {
         symbol = "";
-        style = "bg:green";
-        format = "[[ $symbol( $version)(\\(#$virtualenv\\)) ](fg:crust bg:green)]($style)";
+        style = block "green";
+        format = "[ $symbol( $version)(\\(#$virtualenv\\)) ]($style)";
       };
       docker_context = {
         symbol = "";
-        style = "bg:sapphire";
-        format = "[[ $symbol( $context) ](fg:crust bg:sapphire)]($style)";
+        style = block "cyan";
+        format = "[ $symbol( $context) ]($style)";
       };
       conda = {
         symbol = "  ";
-        style = "fg:crust bg:sapphire";
+        style = block "cyan";
         format = "[$symbol$environment ]($style)";
         ignore_base = false;
       };
       time = {
         disabled = false;
         time_format = "%R";
-        style = "bg:lavender";
-        format = "[[  $time ](fg:crust bg:lavender)]($style)";
+        style = block "blue";
+        format = "[  $time ]($style)";
       };
       line_break = {
         disabled = true;
       };
       character = {
         disabled = false;
-        success_symbol = "[❯](bold fg:green)";
-        error_symbol = "[❯](bold fg:red)";
-        vimcmd_symbol = "[❮](bold fg:green)";
-        vimcmd_replace_one_symbol = "[❮](bold fg:lavender)";
-        vimcmd_replace_symbol = "[❮](bold fg:lavender)";
-        vimcmd_visual_symbol = "[❮](bold fg:yellow)";
+        success_symbol = "[❯](bold green)";
+        error_symbol = "[❯](bold red)";
+        vimcmd_symbol = "[❮](bold green)";
+        vimcmd_replace_one_symbol = "[❮](bold magenta)";
+        vimcmd_replace_symbol = "[❮](bold magenta)";
+        vimcmd_visual_symbol = "[❮](bold yellow)";
       };
       cmd_duration = {
         show_milliseconds = true;
         format = " in $duration ";
-        style = "bg:lavender";
         disabled = false;
         show_notifications = true;
         min_time_to_notify = 45000;
-      };
-      palettes = {
-        catppuccin_mocha = {
-          rosewater = "#f5e0dc";
-          flamingo = "#f2cdcd";
-          pink = "#f5c2e7";
-          mauve = "#cba6f7";
-          red = "#f38ba8";
-          maroon = "#eba0ac";
-          peach = "#fab387";
-          yellow = "#f9e2af";
-          green = "#a6e3a1";
-          teal = "#94e2d5";
-          sky = "#89dceb";
-          sapphire = "#74c7ec";
-          blue = "#89b4fa";
-          lavender = "#b4befe";
-          text = "#cdd6f4";
-          subtext1 = "#bac2de";
-          subtext0 = "#a6adc8";
-          overlay2 = "#9399b2";
-          overlay1 = "#7f849c";
-          overlay0 = "#6c7086";
-          surface2 = "#585b70";
-          surface1 = "#45475a";
-          surface0 = "#313244";
-          base = "#1e1e2e";
-          mantle = "#181825";
-          crust = "#11111b";
-        };
-        catppuccin_frappe = {
-          rosewater = "#f2d5cf";
-          flamingo = "#eebebe";
-          pink = "#f4b8e4";
-          mauve = "#ca9ee6";
-          red = "#e78284";
-          maroon = "#ea999c";
-          peach = "#ef9f76";
-          yellow = "#e5c890";
-          green = "#a6d189";
-          teal = "#81c8be";
-          sky = "#99d1db";
-          sapphire = "#85c1dc";
-          blue = "#8caaee";
-          lavender = "#babbf1";
-          text = "#c6d0f5";
-          subtext1 = "#b5bfe2";
-          subtext0 = "#a5adce";
-          overlay2 = "#949cbb";
-          overlay1 = "#838ba7";
-          overlay0 = "#737994";
-          surface2 = "#626880";
-          surface1 = "#51576d";
-          surface0 = "#414559";
-          base = "#303446";
-          mantle = "#292c3c";
-          crust = "#232634";
-        };
-        catppuccin_latte = {
-          rosewater = "#dc8a78";
-          flamingo = "#dd7878";
-          pink = "#ea76cb";
-          mauve = "#8839ef";
-          red = "#d20f39";
-          maroon = "#e64553";
-          peach = "#fe640b";
-          yellow = "#df8e1d";
-          green = "#40a02b";
-          teal = "#179299";
-          sky = "#04a5e5";
-          sapphire = "#209fb5";
-          blue = "#1e66f5";
-          lavender = "#7287fd";
-          text = "#4c4f69";
-          subtext1 = "#5c5f77";
-          subtext0 = "#6c6f85";
-          overlay2 = "#7c7f93";
-          overlay1 = "#8c8fa1";
-          overlay0 = "#9ca0b0";
-          surface2 = "#acb0be";
-          surface1 = "#bcc0cc";
-          surface0 = "#ccd0da";
-          base = "#eff1f5";
-          mantle = "#e6e9ef";
-          crust = "#dce0e8";
-        };
-        catppuccin_macchiato = {
-          rosewater = "#f4dbd6";
-          flamingo = "#f0c6c6";
-          pink = "#f5bde6";
-          mauve = "#c6a0f6";
-          red = "#ed8796";
-          maroon = "#ee99a0";
-          peach = "#f5a97f";
-          yellow = "#eed49f";
-          green = "#a6da95";
-          teal = "#8bd5ca";
-          sky = "#91d7e3";
-          sapphire = "#7dc4e4";
-          blue = "#8aadf4";
-          lavender = "#b7bdf8";
-          text = "#cad3f5";
-          subtext1 = "#b8c0e0";
-          subtext0 = "#a5adcb";
-          overlay2 = "#939ab7";
-          overlay1 = "#8087a2";
-          overlay0 = "#6e738d";
-          surface2 = "#5b6078";
-          surface1 = "#494d64";
-          surface0 = "#363a4f";
-          base = "#24273a";
-          mantle = "#1e2030";
-          crust = "#181926";
-        };
-        ayu_mirage = {
-          rosewater = "#ffdfb3";
-          flamingo = "#f28779";
-          pink = "#f27983";
-          mauve = "#dfbfff";
-          red = "#ff6666";
-          maroon = "#f29e74";
-          peach = "#ffad66";
-          yellow = "#ffd173";
-          green = "#d5ff80";
-          teal = "#95e6cb";
-          sky = "#5ccfe6";
-          sapphire = "#73d0ff";
-          blue = "#80bfff";
-          lavender = "#b8cfe6";
-          text = "#cccac2";
-          subtext1 = "#afb3bb";
-          subtext0 = "#9da1aa";
-          overlay2 = "#8a9199";
-          overlay1 = "#707a8c";
-          overlay0 = "#576072";
-          surface2 = "#3f4757";
-          surface1 = "#282e3b";
-          surface0 = "#242936";
-          base = "#1f2430";
-          mantle = "#1a1f29";
-          crust = "#171b24";
-        };
-        ayu_dark = {
-          rosewater = "#e6c08a";
-          flamingo = "#f07178";
-          pink = "#f26d78";
-          mauve = "#d2a6ff";
-          red = "#d95757";
-          maroon = "#f29668";
-          peach = "#ff8f40";
-          yellow = "#ffb454";
-          green = "#aad94c";
-          teal = "#95e6cb";
-          sky = "#39bae6";
-          sapphire = "#59c2ff";
-          blue = "#73b8ff";
-          lavender = "#99adbf";
-          text = "#bfbdb6";
-          subtext1 = "#9da1aa";
-          subtext0 = "#848996";
-          overlay2 = "#6c7380";
-          overlay1 = "#555e73";
-          overlay0 = "#41495b";
-          surface2 = "#2d3442";
-          surface1 = "#1b1f29";
-          surface0 = "#161a24";
-          base = "#141821";
-          mantle = "#10141c";
-          crust = "#0d1017";
-        };
-        ayu_light = {
-          rosewater = "#d9b077";
-          flamingo = "#f07171";
-          pink = "#ff7383";
-          mauve = "#a37acc";
-          red = "#e65050";
-          maroon = "#ed9366";
-          peach = "#ff7e33";
-          yellow = "#f2a300";
-          green = "#86b300";
-          teal = "#4cbf99";
-          sky = "#55b4d4";
-          sapphire = "#399ee6";
-          blue = "#478acc";
-          lavender = "#787b80";
-          text = "#5c6166";
-          subtext1 = "#656c75";
-          subtext0 = "#6e7884";
-          overlay2 = "#778392";
-          overlay1 = "#828e9f";
-          overlay0 = "#99a4b2";
-          surface2 = "#b0b9c4";
-          surface1 = "#c8ced6";
-          surface0 = "#e0e4e8";
-          base = "#fcfcfc";
-          mantle = "#fafafa";
-          crust = "#f8f9fa";
-        };
       };
     };
   };
