@@ -20,17 +20,27 @@ let
           pkgs.poetry.override { python3 = pythonDarwin; }
         else
           pkgs.poetry;
+      # Temporary workaround until nixpkgs PR #607300 reaches nixos-unstable:
+      # Poetry 2.5.3 requires findpython <0.9.0, and nixpkgs has 0.9.0.
+      relaxFindpython = old: {
+        pythonRelaxDeps = (old.pythonRelaxDeps or [ ]) ++ [ "findpython" ];
+      };
       # Temporary workaround for https://github.com/NixOS/nixpkgs/issues/544083.
-      patchedPoetryPackage = poetryApplication.python.pkgs.poetry.overridePythonAttrs (old: {
-        disabledTests = (old.disabledTests or [ ]) ++ [
-          "test_execute_executes_a_batch_of_operations"
-          "test_execute_prints_warning_for_yanked_package"
-        ];
-      });
+      patchedPoetryPackage = poetryApplication.python.pkgs.poetry.overridePythonAttrs (
+        old:
+        relaxFindpython old
+        // {
+          disabledTests = (old.disabledTests or [ ]) ++ [
+            "test_execute_executes_a_batch_of_operations"
+            "test_execute_prints_warning_for_yanked_package"
+          ];
+        }
+      );
     in
-    poetryApplication.withPlugins (ps: [
+    (poetryApplication.withPlugins (ps: [
       (ps.poetry-plugin-shell.override { poetry = patchedPoetryPackage; })
-    ]);
+    ])).overridePythonAttrs
+      relaxFindpython;
 
   # Packages managed by Home Manager programs.* (do not add here):
   # neovim, git, lazygit, fzf, zoxide, bash, fish, tmux, bun, uv, direnv
