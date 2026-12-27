@@ -41,6 +41,21 @@ in
   bun = final.callPackage ../pkgs/bun/package.nix { };
   mactop = prev.callPackage ../pkgs/mactop/package.nix { };
 
+  # Temporary workaround until nixpkgs PR #607305 reaches nixos-unstable:
+  # the npm of nodejs_latest (27) rejects the unknown CLI flag --targets.
+  aporetic = prev.aporetic.override {
+    buildNpmPackage =
+      args:
+      prev.buildNpmPackage (
+        args
+        // {
+          buildPhase =
+            builtins.replaceStrings [ ''--targets ttf::"$pname" -- --jCmd'' ] [ ''-- ttf::"$pname" --jCmd'' ]
+              args.buildPhase;
+        }
+      );
+  };
+
   inherit zigPackages zig;
   zig_0_13 = zigPackages."0.13";
   zig_0_14 = zigPackages."0.14";
