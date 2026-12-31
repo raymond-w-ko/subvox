@@ -29,8 +29,7 @@ text = "#00FF00"
 [general]
 hide_overlay_in_screen_share = true
 passthrough_unbounded_keys = true
-exec_shell = 'C:\Windows\System32\cmd.exe'
-exec_shell_args = ["/c"]
+shell = { windows = ['C:\Windows\System32\cmd.exe', "/c"] }
 
 # ============================================================================
 # Hotkeys
