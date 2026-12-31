@@ -42,15 +42,18 @@ Copy every `__disabled__` entry from the author config 1:1. Do not convert its k
 Neru declares the relevant hardcoded defaults in `internal/config/config_defaults.go`:
 
 - Recursive grid: `Escape`, `` ` ``, `Space`, `Backspace`, `Shift+L`, `Shift+R`, `Shift+M`, `Shift+I`, `Shift+U`, `Up`, `Down`, `Left`, and `Right`.
+- Bisect: `Escape`, `` ` ``, `Space`, `Backspace`, `h`, `j`, `k`, `l`, `y`, `u`, `b`, `n`, `Shift+L`, `Shift+R`, `Shift+M`, `Shift+I`, `Shift+U`, `Up`, `Down`, `Left`, and `Right`.
 - Scroll: `Escape`, `k`, `j`, `h`, `l`, `gg`, `Shift+G`, `u`, `PageUp`, `d`, `PageDown`, `Shift+L`, `Shift+R`, `Shift+M`, `Shift+I`, `Shift+U`, `Up`, `Down`, `Left`, and `Right`.
 
 This rule includes spelling and modifiers. For example, author `d = "__disabled__"` stays `d = "__disabled__"`, not `h = "__disabled__"` after Dvorak-to-QWERTY conversion.
+
+Bisect is the exception. Its translated keys land on several keys the author disables, and omitting them would leave the mode without left and right. There the translated binding replaces the sentinel, which removes the default just the same.
 
 ## Verified Mappings
 
 Global hotkeys:
 
-- Author `Ctrl+F` -> active `Ctrl+Y`: physical conversion.
+- Author `Ctrl+F` -> active `Ctrl+Y`: physical conversion. Opens recursive grid on the focused window; pressing it again switches between window and screen.
 - Author `Ctrl+S` -> active `Ctrl+;`: physical conversion; enters scroll mode.
 
 Recursive grid keys:
@@ -67,11 +70,12 @@ Recursive grid disabled defaults:
 Recursive grid actions:
 
 - Active `q`: idle/cancel, local override for closer quit.
-- Author `,` -> active `w`: center mouse.
+- Author `,` -> active `w`: move mouse to the center of the focused window.
 - Author `.` -> active `e`: reset.
 - Author `p` -> active `r`: mouse down.
 - Author `i`, `u`, `e`, and `o` -> active `g`, `f`, `d`, and `s`: move mouse, left click, middle click, and right click.
 - Author `s = action feed ctrl+s` -> active `; = action feed ctrl+;`: physical conversion of both the binding and fed key.
+- Author `f = action feed ctrl+f` -> active `y = action feed ctrl+y`: physical conversion of both the binding and fed key.
 - Result: mostly physical conversion, with `q` reserved as a closer quit key.
 
 Recursive grid semantic controls:
@@ -79,8 +83,16 @@ Recursive grid semantic controls:
 - `Tab` is unchanged.
 - `Ctrl+C` and `Ctrl+H/J/K/L` are unchanged by the Vim precedence rule.
 - `Shift+H/J/K/L` are unchanged for cell movement.
-- Author `Ctrl+F` -> active `Ctrl+Y`: reruns recursive grid at depth 2 by physical position.
 - Author `Ctrl+S` -> active `Ctrl+;`: moves mouse to current selection, then enters scroll mode.
+
+Bisect (disabled with `enabled = false` in all three configs):
+
+- Author `h`, `w`, `c`, and `n` -> active `j`, `,`, `i`, and `l`: left, down, up, and right.
+- Author `g`, `r`, `m`, and `v` -> active `u`, `o`, `m`, and `.`: up-left, up-right, down-left, and down-right.
+- `Shift` with a direction key repeats the cut twice. Author `Shift+W` has a typo, `-count 2`; the active configs use `--count 2`.
+- Mouse actions, feeds, `Tab`, and `Ctrl` controls match recursive grid, including the local `q` quit key.
+- Active `j`, `l`, `y`, `Shift+I`, `Shift+L`, and `Shift+U` replace author sentinels on the same keys.
+- Active configs also disable `h`, `n`, and `Shift+R`. The author rebinds those defaults, but the translated layout leaves them unused.
 
 Scroll disabled defaults:
 

@@ -21,14 +21,15 @@ text = "#${config.lib.stylix.colors.base05}"
 [general]
 hide_overlay_in_screen_share = true
 passthrough_unbounded_keys = true
-exec_shell = "/bin/dash"
-exec_shell_args = ["-lc"]
+# Upstream still sets exec_shell and exec_shell_args, which Neru v2 refuses.
+shell = ["/bin/dash", "-lc"]
 
 # ============================================================================
 # Hotkeys
 # ============================================================================
 [hotkeys]
-"Ctrl+F" = "recursive_grid --cursor-selection-mode hold"
+"Ctrl+F" = "recursive_grid --cursor-selection-mode hold --capture-scope window,screen"
+# "Ctrl+F" = "bisect --cursor-selection-mode hold --capture-scope window,screen"
 "Ctrl+S" = "scroll"
 
 # ============================================================================
@@ -75,7 +76,7 @@ text_color = "#00000000"
 
 "Tab" = "toggle-cursor-follow-selection"
 
-"," = "action move_mouse --center"
+"," = "action move_mouse --window"
 "." = "action reset"
 "p" = "action left_click --toggle"
 "i" = "action move_mouse"
@@ -83,8 +84,9 @@ text_color = "#00000000"
 "e" = "action middle_click"
 "o" = "action right_click"
 "s" = "action feed ctrl+s"
+"f" = "action feed ctrl+f"
 
-"Ctrl+F" = "run 'idle' 'recursive_grid --cursor-selection-mode hold --zoom-to-depth 2'"
+# "Ctrl+F" = "run 'idle' 'recursive_grid --cursor-selection-mode hold --zoom-to-depth 2'"
 "Ctrl+C" = "idle"
 "Ctrl+J" = "action scroll_down"
 "Ctrl+K" = "action scroll_up"
@@ -96,6 +98,70 @@ text_color = "#00000000"
 "Shift+L" = "action move_cell --direction right"
 "Shift+K" = "action move_cell --direction up"
 "Shift+J" = "action move_cell --direction down"
+
+# ============================================================================
+# Bisect Navigation
+# ============================================================================
+[bisect]
+enabled = false
+
+[bisect.hotkeys]
+# "Shift+M" = "__disabled__"
+"Shift+I" = "__disabled__"
+"Shift+U" = "__disabled__"
+# "Shift+R" = "__disabled__"
+"Shift+L" = "__disabled__"
+"`" = "__disabled__"
+"Space" = "__disabled__"
+
+"Tab" = "toggle-cursor-follow-selection"
+
+"," = "action move_mouse --window"
+"." = "action reset"
+"p" = "action left_click --toggle"
+"i" = "action move_mouse"
+"u" = "action left_click"
+"e" = "action middle_click"
+"o" = "action right_click"
+"s" = "action feed ctrl+s"
+"f" = "action feed ctrl+f"
+
+"j" = "__disabled__"
+"k" = "__disabled__"
+"l" = "__disabled__"
+"y" = "__disabled__"
+"b" = "__disabled__"
+
+"h" = "action bisect --direction=left"
+"w" = "action bisect --direction=down"
+"c" = "action bisect --direction=up"
+"n" = "action bisect --direction=right"
+"g" = "action bisect --direction=up_left"
+"r" = "action bisect --direction=up_right"
+"m" = "action bisect --direction=down_left"
+"v" = "action bisect --direction=down_right"
+
+"Shift+H" = "action bisect --direction=left --count 2"
+"Shift+W" = "action bisect --direction=down -count 2"
+"Shift+C" = "action bisect --direction=up --count 2"
+"Shift+N" = "action bisect --direction=right --count 2"
+"Shift+G" = "action bisect --direction=up_left --count 2"
+"Shift+R" = "action bisect --direction=up_right --count 2"
+"Shift+M" = "action bisect --direction=down_left --count 2"
+"Shift+V" = "action bisect --direction=down_right --count 2"
+
+"Ctrl+C" = "idle"
+"Ctrl+J" = "action scroll_down"
+"Ctrl+K" = "action scroll_up"
+"Ctrl+H" = "action scroll_left"
+"Ctrl+L" = "action scroll_right"
+"Ctrl+S" = "macro move_and_scroll"
+
+[bisect.ui]
+font_family = "JetBrainsMonoNLNFP-Bold"
+line_width = 1
+# highlight_color = "#00000000"
+text_color = "#00000000"
 
 # ============================================================================
 # Scroll
@@ -116,7 +182,7 @@ scroll_step = 100
 "Ctrl+D" = "action page_down"
 "Ctrl+U" = "action page_up"
 
-"," = "action move_mouse --center"
+"," = "action move_mouse --window"
 "p" = "action left_click --toggle"
 "i" = "action move_mouse"
 "u" = "action left_click"

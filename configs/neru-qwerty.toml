@@ -35,7 +35,7 @@ shell = ["/bin/dash", "-lc"]
 # Hotkeys
 # ============================================================================
 [hotkeys]
-"Ctrl+Y" = "recursive_grid --cursor-selection-mode hold"
+"Ctrl+Y" = "recursive_grid --cursor-selection-mode hold --capture-scope window,screen"
 "Ctrl+;" = "scroll"
 
 # ============================================================================
@@ -90,7 +90,7 @@ label_background_border_width = 0
 "Tab" = "toggle-cursor-follow-selection"
 
 "q" = "idle"
-"w" = "action move_mouse --center"
+"w" = "action move_mouse --window"
 "e" = "action reset"
 "r" = "action left_click --toggle"
 "g" = "action move_mouse"
@@ -98,6 +98,7 @@ label_background_border_width = 0
 "d" = "action middle_click"
 "s" = "action right_click"
 ";" = "action feed ctrl+;"
+"y" = "action feed ctrl+y"
 
 "Ctrl+C" = "idle"
 "Ctrl+J" = "action scroll_down"
@@ -110,6 +111,74 @@ label_background_border_width = 0
 "Shift+L" = "action move_cell --direction right"
 "Shift+K" = "action move_cell --direction up"
 "Shift+J" = "action move_cell --direction down"
+
+# ============================================================================
+# Bisect Navigation
+# ============================================================================
+[bisect]
+enabled = false
+
+[bisect.hotkeys]
+# disable defaults
+"`" = "__disabled__"
+"Space" = "__disabled__"
+"k" = "__disabled__"
+"b" = "__disabled__"
+# the author rebinds these defaults, but the QWERTY layout leaves them unused
+"h" = "__disabled__"
+"n" = "__disabled__"
+"Shift+R" = "__disabled__"
+
+"Tab" = "toggle-cursor-follow-selection"
+
+"q" = "idle"
+"w" = "action move_mouse --window"
+"e" = "action reset"
+"r" = "action left_click --toggle"
+"g" = "action move_mouse"
+"f" = "action left_click"
+"d" = "action middle_click"
+"s" = "action right_click"
+";" = "action feed ctrl+;"
+"y" = "action feed ctrl+y"
+
+"j" = "action bisect --direction=left"
+"," = "action bisect --direction=down"
+"i" = "action bisect --direction=up"
+"l" = "action bisect --direction=right"
+"u" = "action bisect --direction=up_left"
+"o" = "action bisect --direction=up_right"
+"m" = "action bisect --direction=down_left"
+"." = "action bisect --direction=down_right"
+
+"Shift+J" = "action bisect --direction=left --count 2"
+"Shift+," = "action bisect --direction=down --count 2"
+"Shift+I" = "action bisect --direction=up --count 2"
+"Shift+L" = "action bisect --direction=right --count 2"
+"Shift+U" = "action bisect --direction=up_left --count 2"
+"Shift+O" = "action bisect --direction=up_right --count 2"
+"Shift+M" = "action bisect --direction=down_left --count 2"
+"Shift+." = "action bisect --direction=down_right --count 2"
+
+"Ctrl+C" = "idle"
+"Ctrl+J" = "action scroll_down"
+"Ctrl+K" = "action scroll_up"
+"Ctrl+H" = "action scroll_left"
+"Ctrl+L" = "action scroll_right"
+"Ctrl+;" = "macro move_and_scroll"
+
+[bisect.ui]
+font_family = "JetBrainsMonoNLNFP-Bold"
+font_size = 12
+line_width = 1
+highlight_color = "#44000000"
+text_color = "#FF00FF00"
+label_background = true
+label_background_color = "#88000000"
+label_background_padding_x = 4
+label_background_padding_y = 2
+label_background_border_radius = 4
+label_background_border_width = 0
 
 # ============================================================================
 # Scroll
@@ -131,7 +200,7 @@ scroll_step = 100
 "Ctrl+D" = "action page_down"
 "Ctrl+U" = "action page_up"
 
-"w" = "action move_mouse --center"
+"w" = "action move_mouse --window"
 "r" = "action left_click --toggle"
 "g" = "action move_mouse"
 "f" = "action left_click"
