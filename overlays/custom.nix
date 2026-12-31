@@ -69,4 +69,13 @@ in
   ld64 = prev.ld64.overrideAttrs {
     hardeningDisable = [ "libcxxhardeningfast" ];
   };
+
+  # Temporary workaround until nixpkgs PR #607718 reaches nixos-unstable:
+  # newer clang rejects the mistyped IOSurfaceRef pointer. Needed by colima via krunkit.
+  gfxstream = prev.gfxstream.overrideAttrs (old: {
+    postPatch = (old.postPatch or "") + ''
+      substituteInPlace host/gl/glestranslator/EGL/MacNative.m \
+        --replace-fail 'IOSurfaceRef* surface = (IOSurfaceRef*)iosurface;' 'IOSurfaceRef surface = (IOSurfaceRef)iosurface;'
+    '';
+  });
 }
